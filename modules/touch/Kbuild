@@ -1,0 +1,2 @@
+obj-m += touchscreen.o
+obj-m += cyttsp5/

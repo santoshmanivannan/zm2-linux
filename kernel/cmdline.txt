@@ -1,0 +1,1 @@
+console=tty0 quiet loglevel=3 rdinit=/init

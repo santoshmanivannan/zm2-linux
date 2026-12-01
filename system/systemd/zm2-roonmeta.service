@@ -1,0 +1,12 @@
+[Unit]
+Description=ZM2 now playing (roonmeta)
+After=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /usr/local/lib/zm2/zm2-roonmeta.py
+Nice=10
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,26 @@
+#!/bin/sh
+# zm2-wifi <ssid> <password> : join a WPA2/WPA3-transition network
+# zm2-wifi status            : show connection state
+if [ "$1" = status ]; then wpa_cli -i wlan0 status 2>/dev/null | grep -E "^(ssid|wpa_state|ip_address|freq)="; ip -4 addr show wlan0 | grep inet; exit 0; fi
+[ $# -eq 2 ] || { echo "usage: zm2-wifi <ssid> <password> | status"; exit 2; }
+grep -q '^wlan ' /proc/modules || insmod /lib/modules/wlan.ko
+for i in $(seq 1 20); do [ -e /sys/class/net/wlan0 ] && break; sleep 1; done
+mkdir -p /var/run/wpa_supplicant /etc
+umask 077
+cat > /etc/wpa.conf <<EOC
+ctrl_interface=/var/run/wpa_supplicant
+network={
+  ssid="$1"
+  psk="$2"
+  key_mgmt=WPA-PSK WPA-PSK-SHA256
+  ieee80211w=1
+}
+EOC
+killall wpa_supplicant udhcpc 2>/dev/null; sleep 1
+ip link set wlan0 up
+wpa_supplicant -B -i wlan0 -D nl80211 -c /etc/wpa.conf
+for i in $(seq 1 30); do wpa_cli -i wlan0 status 2>/dev/null | grep -q wpa_state=COMPLETED && break; sleep 1; done
+wpa_cli -i wlan0 status | grep -q wpa_state=COMPLETED || { echo "could not join $1 "; exit 1; }
+udhcpc -i wlan0 -b -t 10 -s /usr/share/udhcpc/default.script >/dev/null 2>&1
+for i in $(seq 1 15); do ip -4 addr show wlan0 | grep -q inet && break; sleep 1; done
+zm2-wifi status

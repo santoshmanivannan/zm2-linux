@@ -1,0 +1,11 @@
+#!/bin/bash
+# Run on the Mac: stores your Spotify Soloist API key on the ZM2 (root-only file) and starts Soloist.
+export LC_ALL=C
+H=172.16.42.1
+echo "Get your key at https://developer.spotify.com/dashboard/soloist (Premium account)."
+read -s -p "Soloist API key: " KEY; echo
+read -p "Name shown in Spotify [ZM2]: " NAME; NAME=${NAME:-ZM2}
+case "$KEY" in *[!A-Za-z0-9._~+/=-]*|"") echo "That key has unexpected characters; nothing sent."; exit 1;; esac
+case "$NAME" in *[\"\'\\\$\`]*) echo "Please avoid quotes and \$ in the name."; exit 1;; esac
+( printf "umask 077; printf 'SOLOIST_API_KEY=%%s\\\\nSOLOIST_NAME=\"%%s\"\\\\n' '%s' '%s' > /etc/soloist/env; systemctl restart soloist; sleep 6; systemctl is-active soloist; journalctl -u soloist -n 5 --no-pager -o cat | sed 's/%s/<key>/g'\r\n" "$KEY" "$NAME" "$KEY"; sleep 10 ) \
+  | nc $H 23 2>/dev/null | tr -d '\r\377\373\375\001\003\030\037' | grep -av -e "umask 077" -e "^root@zm2" -e "SOLOIST" -e "^<" | grep -a . | tail -6

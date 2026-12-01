@@ -1,0 +1,64 @@
+#!/bin/bash
+# Load Sony's DAC tables, enable the headphone output once, then follow the jack.
+# Safe volume: the dial starts at 20 at boot, and drops back to 20 whenever a
+# different source takes the DAC. After that the volume is yours.
+# The watch loop starts no programs while nothing changes (shell builtins only).
+P=/proc/icx_audio_cxd3778gf_data; T=/usr/share/audio_dac
+A="amixer -q -c0 cset"
+SAFE=$(cat /etc/zm2/safe_volume 2>/dev/null || echo 20)
+mkdir -p /run/zm2
+DONE=/run/zm2/audio-init-done; STATE=/run/zm2/audio-state
+last=""; src=""
+if [ ! -e $DONE ]; then      # once per boot; a service restart must not touch the DAC or the volume
+  for i in $(seq 1 30); do [ -e $P/ovt ] && break; sleep 1; done
+  cat $T/ov_1298.tbl > $P/ovt; cat $T/ov_dsd_1298.tbl > $P/ovt_dsd; cat $T/tc_1298.tbl > $P/tct
+  for f in $(find /sys/module -name zm2_soft_ms 2>/dev/null); do echo 0 > $f; done   # kernel soft start off
+  $A name='master volume' 0
+  $A name='output device' headphone
+  $A name='playback mute' off; $A name='analog playback mute' off; $A name='analog stream mute' off
+  $A name='master volume' $SAFE
+  : > $DONE
+elif [ -r $STATE ]; then
+  { IFS= read -r last; IFS= read -r src; } < $STATE
+fi
+save(){ printf '%s\n%s\n' "$last" "$src" > $STATE; }
+
+# val FILE KEY -> V = text after "KEY", leading blanks and colon removed. No forks.
+val(){ V=""; local l; [ -r "$1" ] || return 1
+  while IFS= read -r l; do case "$l" in "$2"*) V=${l#"$2"}; V=${V#"${V%%[![:space:]:]*}"}; return 0 ;; esac; done < "$1" 2>/dev/null
+  return 1; }
+proc_of(){   # pid (maybe a thread) -> C = program name
+  C=""; val /proc/$1/status Tgid || return 1
+  IFS= read -r C < /proc/$V/comm 2>/dev/null; [ -n "$C" ]; }
+owner(){     # O = name of the program holding the DAC (looks through the DSP engine to its source)
+  O=""; local d
+  for d in 0 1 2 3; do
+    val /proc/asound/card0/pcm${d}p/sub0/status owner_pid || continue
+    proc_of "$V" || continue
+    if [ "$C" = zm2-dsp ]; then   # engine lingering between tracks: not a new source
+      val /proc/asound/Loopback/pcm0p/sub0/status owner_pid || continue
+      proc_of "$V" || continue
+    fi
+    case "$C" in aplay) continue ;; esac   # warmup and test clicks don't count as a source
+    O=$C; return 0
+  done
+  return 1; }
+jackstate(){ J=""; local f s; for f in /sys/class/extcon/extcon*/state; do IFS= read -r -d '' s < $f 2>/dev/null; J="$J|$s"; done; }
+
+rm -f /run/zm2/audio-tick; mkfifo /run/zm2/audio-tick; exec 9<>/run/zm2/audio-tick
+jprev=""; n=0
+while true; do
+  jackstate; n=$((n+1))
+  if [ "$J" != "$jprev" ] || [ $n -ge 30 ]; then    # ask the DAC driver only when a connector changed (and every 30 s as a safety net)
+    jprev=$J; n=0
+    btl=$(amixer -c0 cget name='jack status btl' | sed -n 's/.*: values=//p')
+    se=$(amixer -c0 cget name='jack status se' | sed -n 's/.*: values=//p')
+    if [ "$btl" = "1" ]; then want=smaster-btl; elif [ "${se:-0}" != "0" ]; then want=smaster-se; else want=$last; fi
+    if [ -n "$want" ] && [ "$want" != "$last" ]; then $A name='headphone amp' $want; echo "zm2-audio: jack -> $want" > /dev/kmsg; last=$want; save; aplay -q -D hw:0,0 -f S32_LE -r 44100 -c 2 -d 1 /dev/zero 2>/dev/null; fi  # zm2-warmup: switch the output relay now, not at first play
+  fi
+  if owner && [ "$O" != "$src" ]; then
+    $A name='master volume' $SAFE; echo "zm2-audio: new source $O, volume $SAFE" > /dev/kmsg
+    src=$O; save
+  fi
+  read -r -t 1 -u 9 _    # 1 s wait without starting a program
+done

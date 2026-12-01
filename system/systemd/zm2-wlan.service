@@ -1,0 +1,9 @@
+[Unit]
+Description=ZM2 Wi-Fi driver (QCA9377)
+Before=wpa_supplicant@wlan0.service
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'grep -q "^wlan " /proc/modules || insmod /usr/local/lib/zm2/wlan.ko; for i in $(seq 1 30); do [ -e /sys/class/net/wlan0 ] && exit 0; sleep 1; done; exit 1'
+[Install]
+WantedBy=multi-user.target

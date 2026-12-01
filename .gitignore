@@ -1,0 +1,16 @@
+*.o
+*.ko
+*.mod
+*.mod.c
+*.img
+*.tgz
+*.tar.gz
+ui/lvgl/
+ui/build/
+ui/zm2-ui
+dsee/bionic/
+dsee/dsee-helper
+engine/zm2-dsp
+*_ssh_key*
+*.pem
+.env

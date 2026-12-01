@@ -1,0 +1,13 @@
+[Unit]
+Description=ZM2 quiet mode (audio core, fixed clock)
+DefaultDependencies=no
+After=local-fs.target sysinit.target
+Before=roonbridge.service soloist.service shairport-sync.service nqptp.service mpd.service upmpdcli.service networkaudiod.service pggb-audio-link.service zm2-arbiter.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/local/lib/zm2/zm2ctl quiet restore
+
+[Install]
+WantedBy=multi-user.target

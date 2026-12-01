@@ -1,0 +1,10 @@
+#!/bin/sh
+# Fetch the newest official Soloist build and restart if it changed (builds expire after 90 days)
+set -e
+T=$(mktemp -d); cd $T
+curl -sSfL -o s.tgz https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
+tar xzf s.tgz
+NEW=$(/opt/soloist/glibc/ld-linux-aarch64.so.1 --library-path /opt/soloist/glibc ./soloist --version | head -1)
+OLD=$(/opt/soloist/glibc/ld-linux-aarch64.so.1 --library-path /opt/soloist/glibc /opt/soloist/soloist --version | head -1)
+if [ "$NEW" != "$OLD" ]; then install -m 755 soloist /opt/soloist/soloist; systemctl try-restart soloist; echo "updated: $OLD -> $NEW"; else echo "current: $OLD"; fi
+rm -rf $T

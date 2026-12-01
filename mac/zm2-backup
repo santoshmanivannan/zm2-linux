@@ -1,0 +1,12 @@
+#!/bin/sh
+# zm2-backup: copy the whole ZM2 Linux system (microSD root) to this Mac over Wi-Fi.
+# Usage: ./zm2-backup            -> zm2-backup-YYYYMMDD-HHMM.tgz in this folder
+# Restore onto a fresh ext4 card labelled ZM2ROOT (on any Linux box):
+#   mount /dev/sdX1 /mnt && tar -xpzf zm2-backup-....tgz -C /mnt && sync
+cd "$(dirname "$0")"
+K=./zm2_ssh_key; H=root@${ZM2_HOST:?set ZM2_HOST to the player address}
+OUT=zm2-backup-$(date +%Y%m%d-%H%M).tgz
+echo "Backing up to $OUT ..."
+ssh -i $K -o IdentitiesOnly=yes -o BatchMode=yes $H \
+  'sync; tar -C / --one-file-system --numeric-owner -cpzf - --exclude=./proc --exclude=./sys --exclude=./dev --exclude=./run --exclude=./tmp --exclude=./var/cache/apt/archives --exclude=./root/sps .' > "$OUT" \
+  && ls -lh "$OUT" && echo done

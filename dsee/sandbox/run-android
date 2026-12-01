@@ -1,0 +1,4 @@
+#!/bin/sh
+# run an Android (bionic) binary from /opt/zm2-android/bin inside the sandbox: run-android probe [args]
+/root/android/sandbox-up.sh
+exec env -i LD_LIBRARY_PATH=/apex/com.android.runtime/lib64/bionic:/apex/com.android.runtime/lib64:/system/lib64:/vendor/lib64 /usr/sbin/chroot /opt/zm2-android /bin/"$@"

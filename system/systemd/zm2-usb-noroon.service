@@ -1,0 +1,10 @@
+[Unit]
+Description=ZM2 keep Roon discovery off the USB link
+Before=roonbridge.service
+After=network-pre.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'I=iptables-legacy; $I -C OUTPUT -o usb0 -p udp --dport 9003 -j DROP 2>/dev/null || $I -A OUTPUT -o usb0 -p udp --dport 9003 -j DROP; $I -C INPUT -i usb0 -p udp --dport 9003 -j DROP 2>/dev/null || $I -A INPUT -i usb0 -p udp --dport 9003 -j DROP'
+[Install]
+WantedBy=multi-user.target

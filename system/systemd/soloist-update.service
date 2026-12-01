@@ -1,0 +1,6 @@
+[Unit]
+Description=Update Spotify Soloist
+After=network-online.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/zm2/soloist-update

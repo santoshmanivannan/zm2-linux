@@ -1,0 +1,54 @@
+#!/bin/bash
+# Spotify (Soloist) shares the output and the volume. Event driven: nothing runs
+# while a track plays unless Spotify or the volume buttons report a change.
+#  - gives the card back 3 s after it stops playing, takes it back when it plays
+#  - Spotify's volume slider drives the ZM2's hardware volume (no digital scaling)
+#  - the ZM2's volume buttons move Spotify's slider
+R=/run/soloist/release-card; mkdir -p /run/soloist
+F=/run/soloist/arbiter.fifo; rm -f $F; mkfifo $F
+ctl(){ /opt/soloist/glibc/ld-linux-aarch64.so.1 --library-path /opt/soloist/glibc /opt/soloist/soloist ctl -D /var/lib/soloist "$@"; }
+hwget(){ amixer -c0 cget name='Master Playback Volume' 2>/dev/null | sed -n 's/.*: values=//p'; }
+hwset(){ amixer -q -c0 cset name='Master Playback Volume' "$1"; }
+exec 3<>$F
+trap 'kill 0' EXIT
+
+# Spotify events (official "ctl trace" stream), reduced to short lines
+( while true; do
+    ctl trace 2>/dev/null | grep --line-buffered -o '{.*' |
+      jq --unbuffered -r 'select(.type=="playback_state" or .type=="volume_changed") | "S \(.type) \(.status // "-") \(.volume // "-")"' 2>/dev/null
+    echo "S gone - -"; sleep 5
+  done ) >&3 &
+# Hardware volume changes (buttons, UI)
+( while true; do
+    stdbuf -oL amixer -c0 events 2>/dev/null | grep --line-buffered "event value.*Master Playback Volume" | while read -r _; do echo H; done
+    sleep 5
+  done ) >&3 &
+
+playing=0; sv=""; hv=""; pending=0
+while true; do
+  if [ $pending = 1 ]; then
+    if ! read -r -t 3 k t s v <&3; then [ -e $R ] || touch $R; pending=0; continue; fi
+  else
+    read -r k t s v <&3 || { sleep 1; continue; }
+  fi
+  case "$k" in
+  S)
+    if [ "$t" = playback_state ] || [ "$t" = gone ]; then
+      if [ "$s" = playing ]; then
+        rm -f $R; pending=0
+        if [ $playing = 0 ]; then h=$(hwget); [ -n "$h" ] && { ctl volume "$h" >/dev/null 2>&1; sv=$h; hv=$h; }; fi
+        playing=1
+      else
+        [ $playing = 1 ] || [ ! -e $R ] && pending=1
+        playing=0; sv=""
+      fi
+    elif [ "$t" = volume_changed ] && [ $playing = 1 ] && [ "$v" != "-" ] && [ "$v" != "$sv" ]; then
+      hwset "$v"; sv=$v; hv=$(hwget)
+    fi ;;
+  H)
+    if [ $playing = 1 ]; then
+      h=$(hwget)
+      if [ -n "$h" ] && [ "$h" != "$hv" ]; then ctl volume "$h" >/dev/null 2>&1; sv=$h; hv=$h; fi
+    fi ;;
+  esac
+done

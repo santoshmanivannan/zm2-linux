@@ -1,0 +1,3 @@
+#!/bin/sh
+# zm2-part <name>: print /dev node of the eMMC partition with that name
+for b in /sys/class/block/mmcblk2p*; do grep -qx "PARTNAME=$1" $b/uevent && echo /dev/${b##*/} && exit 0; done; exit 1

@@ -1,0 +1,196 @@
+#!/bin/sh
+# zm2ctl: system actions for the ZM2 UI (run as root).
+#   zm2ctl wifi status|scan|saved|connect <ssid> [password]|forget <id>
+#   zm2ctl service list|on <name>|off <name>
+#   zm2ctl power get|set battery|care|directdc|restore
+#   zm2ctl led get|set auto|off|restore
+#   zm2ctl quiet get|set on|off|restore
+#   zm2ctl dsp get|on|off|set <key> <val>|eq <preset|off>|autoeq <headphone>
+#   zm2ctl status            one-line summary for the UI status bar
+W="wpa_cli -i wlan0 -p /run/wpa_supplicant"
+CH=/sys/bus/i2c/devices/3-006b
+LED=/sys/class/leds/status
+mkdir -p /etc/zm2
+
+svc_units() {
+  case "$1" in
+    roon) echo roonbridge ;;
+    spotify) echo "soloist zm2-arbiter" ;;
+    airplay) echo "nqptp shairport-sync" ;;
+    upnp) echo "mpd upmpdcli" ;;
+    hqplayer) echo networkaudiod ;;
+    pggb) echo pggb-audio-link ;;
+    *) return 1 ;;
+  esac
+}
+
+led_apply() {
+  [ -d $LED ] || return 0
+  mode=$(cat /etc/zm2/led 2>/dev/null || echo auto)
+  dc=$(cat $CH/zm2_direct_dc 2>/dev/null || echo 0)
+  online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null || echo 0)
+  if [ "$mode" = off ] || [ "$online" != 1 ]; then echo none > $LED/trigger; echo 0 > $LED/brightness
+  elif [ "$dc" = 1 ]; then echo timer > $LED/trigger; echo 120 > $LED/delay_on; echo 2880 > $LED/delay_off   # slow blink: Direct DC
+  else echo none > $LED/trigger; echo 1 > $LED/brightness; fi                                                # solid: charging
+}
+
+power_apply() {
+  m=$(cat /etc/zm2/power_mode 2>/dev/null || echo battery)
+  case "$m" in
+    directdc) echo 0 > $CH/care_mode; echo 1 > $CH/zm2_direct_dc ;;
+    care)     echo 0 > $CH/zm2_direct_dc; echo 1 > $CH/care_mode ;;
+    *)        echo 0 > $CH/zm2_direct_dc; echo 0 > $CH/care_mode ;;
+  esac 2>/dev/null
+  led_apply
+}
+
+# ---- quiet mode: core 3 = DSP engine + DSEE + audio interrupts, core 2 = the sources, cores 0-1 = everything else ----
+ENG_CPU=3; ENG_MASK=8; SRC_CPU=2; SRC_MASK=4; OTHER_MASK=3; AUDIO_MASK=8
+ENG_UNITS="zm2-dsp"; SRC_UNITS="roonbridge soloist shairport-sync nqptp mpd upmpdcli networkaudiod pggb-audio-link"
+ENG_PROCS="zm2-dsp|dsee-helper"; SRC_PROCS="RoonBridge|RoonBridgeHelpe|RAATServer|ld-linux-aarch6|shairport-sync|nqptp|mpd|upmpdcli|networkaudiod|pggb-audio-link"
+CPUF=/sys/devices/system/cpu/cpufreq/policy0
+quiet_unit() {  # unit cpu
+  d=/etc/systemd/system/$1.service.d; c=$(printf '[Service]\nCPUAffinity=%s\nNice=-15\nIOSchedulingClass=realtime\nIOSchedulingPriority=0' $2)
+  [ "$(cat $d/zm2-quiet.conf 2>/dev/null)" = "$c" ] || { mkdir -p $d; echo "$c" > $d/zm2-quiet.conf; changed=1; }
+}
+quiet_procs() { # regex mask
+  for p in $(ps -eo pid=,comm= | awk -v re="^($1)\$" '$2 ~ re {print $1}'); do taskset -a -p $2 $p >/dev/null 2>&1; renice -n -15 -p $p >/dev/null 2>&1; ionice -c1 -n0 -p $p 2>/dev/null; done
+}
+quiet_apply() {
+  changed=
+  q=$(cat /etc/zm2/quiet 2>/dev/null || echo on)
+  if [ "$q" = on ]; then
+    f=$(cat /etc/zm2/cpu_freq 2>/dev/null || echo 1200000)
+    echo performance > $CPUF/scaling_governor; echo $f > $CPUF/scaling_max_freq; echo $f > $CPUF/scaling_min_freq
+    for c in 2 3; do echo 1 > /sys/devices/system/cpu/cpu$c/cpuidle/state1/disable 2>/dev/null; done   # no deep sleep on the audio cores
+    for u in $ENG_UNITS; do quiet_unit $u $ENG_CPU; done
+    for u in $SRC_UNITS; do quiet_unit $u $SRC_CPU; done
+    [ -f /etc/systemd/system/zm2-arbiter.service.d/zm2-quiet.conf ] && { rm -f /etc/systemd/system/zm2-arbiter.service.d/zm2-quiet.conf; changed=1; }   # a helper script, not audio
+    taskset -p $OTHER_MASK 1 >/dev/null 2>&1
+    for p in $(ps -eo pid=,comm= | awk -v re="^($ENG_PROCS|$SRC_PROCS)\$" '$2 !~ re {print $1}'); do taskset -a -p $OTHER_MASK $p >/dev/null 2>&1; done
+    quiet_procs "$ENG_PROCS" $ENG_MASK; quiet_procs "$SRC_PROCS" $SRC_MASK
+    for p in $(pgrep -f zm2-arbiter); do renice -n 5 -p $p >/dev/null 2>&1; done
+    echo $OTHER_MASK > /proc/irq/default_smp_affinity
+    for i in $(awk -F: '/sai|sdma/ {gsub(/ /,"",$1); print $1}' /proc/interrupts); do echo $AUDIO_MASK > /proc/irq/$i/smp_affinity 2>/dev/null; done
+    for i in $(awk -F: '!/sai|sdma/ && $1 ~ /^ *[0-9]+$/ {gsub(/ /,"",$1); print $1}' /proc/interrupts); do echo $OTHER_MASK > /proc/irq/$i/smp_affinity 2>/dev/null; done
+    echo $OTHER_MASK > /sys/devices/virtual/workqueue/cpumask 2>/dev/null
+    echo 10 > /proc/sys/vm/stat_interval
+  else
+    for c in 2 3; do echo 0 > /sys/devices/system/cpu/cpu$c/cpuidle/state1/disable 2>/dev/null; done
+    echo schedutil > $CPUF/scaling_governor
+    cat $CPUF/cpuinfo_min_freq > $CPUF/scaling_min_freq; cat $CPUF/cpuinfo_max_freq > $CPUF/scaling_max_freq
+    ls /etc/systemd/system/*.service.d/zm2-quiet.conf >/dev/null 2>&1 && { rm -f /etc/systemd/system/*.service.d/zm2-quiet.conf; changed=1; }
+    taskset -p f 1 >/dev/null 2>&1
+    for p in $(ps -eo pid=); do taskset -a -p f $p >/dev/null 2>&1; done
+    echo f > /proc/irq/default_smp_affinity; echo f > /sys/devices/virtual/workqueue/cpumask 2>/dev/null
+    echo 1 > /proc/sys/vm/stat_interval
+  fi
+  [ -n "$changed" ] && systemctl daemon-reload 2>/dev/null
+  mount -o remount,commit=60 / 2>/dev/null
+}
+
+# ---- DSP engine (zm2-dsp) ----
+DSPC=/etc/zm2/dsp.conf
+DIRECT=imxaudiocxd3778; LOOP=Loopback
+dsp_set() { touch $DSPC; grep -v "^$1=" $DSPC > $DSPC.t; echo "$1=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; true; }
+ROUTES=/etc/zm2/routes   # per source: dsp or pure. Roon picks its own output; HQPlayer and PGGB are always pure
+route_of() { r=$(sed -n "s/^$1=//p" $ROUTES 2>/dev/null); [ -n "$r" ] && echo $r || case $1 in spotify|airplay) echo dsp ;; *) echo pure ;; esac; }
+dsp_route() {   # write the ALSA aliases. alsa-lib rereads asound.conf on the next open: no restarts
+  f=/etc/asound.conf; touch $f
+  sed -i '/^# zm2-route begin/,/^# zm2-route end/d' $f
+  { echo '# zm2-route begin (managed by zm2ctl)'
+    for s in spotify airplay upnp; do [ "$(route_of $s)" = dsp ] && c=Loopback || c=imxaudiocxd3778; echo "pcm.zm2-$s { type hw card \"$c\" device 0 }"; done
+    echo 'pcm.zm2out { type hw card "imxaudiocxd3778" device 0 }'
+    echo 'ctl.zm2out { type hw card "imxaudiocxd3778" }'
+    echo '# zm2-route end'; } >> $f
+  sync
+}
+eq_load() {     # AutoEQ ParametricEQ.txt -> eq= lines + preamp
+  grep -v '^eq=' $DSPC 2>/dev/null | grep -v '^preamp=' | grep -v '^eqname=' > $DSPC.t
+  awk '/^Preamp:/ {print "preamp=" $2}
+       /^Filter/ && $3=="ON" {t=($4=="LSC"||$4=="LS")?"ls":($4=="HSC"||$4=="HS")?"hs":"pk"; f=g=q=""
+         for(i=5;i<=NF;i++){if($i=="Fc")f=$(i+1); if($i=="Gain")g=$(i+1); if($i=="Q")q=$(i+1)} print "eq=" t "," f "," g "," (q==""?0.707:q)}' "$1" >> $DSPC.t
+  echo "eqname=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; true
+}
+
+# safe volume: every boot, source switch and source on/off starts at 20 on the dial
+fade_out() {   # ~0.3 s hardware fade, prints the level it came from
+  v=$(amixer -c0 cget name='master volume' | sed -n 's/.*: values=//p'); v=${v:-0}
+  i=11; while [ $i -ge 0 ]; do amixer -q -c0 cset name='master volume' $((v * i / 12)); sleep 0.025; i=$((i - 1)); done; echo $v
+}
+safe_vol() { amixer -q -c0 cset name='master volume' $(cat /etc/zm2/safe_volume 2>/dev/null || echo 20); }
+
+case "$1 $2" in
+  "wifi status") $W status 2>/dev/null | grep -E '^(ssid|wpa_state|ip_address|freq)=' ;;
+  "wifi scan")
+    $W scan >/dev/null 2>&1; sleep 4
+    # signal<TAB>secure(0/1)<TAB>ssid, strongest first, one line per name
+    $W scan_results 2>/dev/null | awk -F'\t' 'NR>1 && $5!="" {sec=($4 ~ /WPA|WEP|SAE/)?1:0; if(!($5 in b) || $3>b[$5]){b[$5]=$3; s[$5]=sec}} END{for(n in b) print b[n]"\t"s[n]"\t"n}' | sort -rn ;;
+  "wifi saved") $W list_networks 2>/dev/null | awk -F'\t' 'NR>1 {print $1"\t"$2"\t"$4}' ;;
+  "wifi connect")
+    ssid=$3; psk=$4
+    id=$($W list_networks | awk -F'\t' -v s="$ssid" 'NR>1 && $2==s {print $1; exit}')
+    [ -n "$id" ] || id=$($W add_network | tail -1)
+    $W set_network "$id" ssid "$(printf %s "$ssid" | od -An -tx1 | tr -d ' \n')" >/dev/null   # hex: any characters are safe
+    if [ -n "$psk" ]; then
+      hex=$(wpa_passphrase "$ssid" "$psk" 2>/dev/null | sed -n 's/^[[:space:]]*psk=//p')       # store the derived key, not the password
+      [ -n "$hex" ] || { echo "bad password"; exit 1; }
+      $W set_network "$id" psk "$hex" >/dev/null; $W set_network "$id" key_mgmt "WPA-PSK WPA-PSK-SHA256" >/dev/null; $W set_network "$id" ieee80211w 1 >/dev/null
+    else $W set_network "$id" key_mgmt NONE >/dev/null; fi
+    $W enable_network "$id" >/dev/null; $W select_network "$id" >/dev/null
+    grep -q '^update_config=1' /etc/wpa_supplicant/wpa_supplicant-wlan0.conf || sed -i '1a update_config=1' /etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+    $W save_config >/dev/null
+    for i in $(seq 1 20); do $W status | grep -q wpa_state=COMPLETED && { echo connected; exit 0; }; sleep 1; done
+    echo failed; exit 1 ;;
+  "wifi forget") $W remove_network "$3" >/dev/null && $W save_config >/dev/null && echo ok ;;
+
+  "service list")
+    for n in roon spotify airplay upnp hqplayer pggb; do u=$(svc_units $n | awk '{print $NF}'); echo "$n	$(systemctl is-enabled $u 2>/dev/null)	$(systemctl is-active $u 2>/dev/null)"; done ;;
+  "service on")  u=$(svc_units "$3") || exit 2; safe_vol; systemctl enable --now $u >/dev/null 2>&1; safe_vol; echo ok ;;
+  "service off") u=$(svc_units "$3") || exit 2; systemctl disable --now $u >/dev/null 2>&1; safe_vol; echo ok ;;
+
+  "power get") echo "$(cat /etc/zm2/power_mode 2>/dev/null || echo battery) online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null) dc=$(cat $CH/zm2_direct_dc 2>/dev/null) care=$(cat $CH/care_mode 2>/dev/null)" ;;
+  "power set") case "$3" in battery|care|directdc) echo "$3" > /etc/zm2/power_mode; power_apply; echo ok ;; *) exit 2 ;; esac ;;
+  "power restore") power_apply ;;
+
+  "led get") cat /etc/zm2/led 2>/dev/null || echo auto ;;
+  "led set") case "$3" in auto|off) echo "$3" > /etc/zm2/led; led_apply; echo ok ;; *) exit 2 ;; esac ;;
+  "led restore") led_apply ;;
+
+  "quiet get") echo "$(cat /etc/zm2/quiet 2>/dev/null || echo on) $(cat $CPUF/scaling_cur_freq)" ;;
+  "quiet set") case "$3" in on|off) echo "$3" > /etc/zm2/quiet; sync; quiet_apply; echo ok ;; *) exit 2 ;; esac ;;
+  "quiet restore") quiet_apply ;;
+
+  "bat reset") systemctl stop zm2-batd; rm -f /var/lib/zm2/batstats; systemctl start zm2-batd; echo ok ;;
+
+  "dsp get") cat $DSPC 2>/dev/null; for s in spotify airplay upnp; do echo "route_$s=$(route_of $s)"; done; echo "enabled=$(systemctl is-enabled zm2-dsp 2>/dev/null)"; cat /run/zm2/dsp 2>/dev/null; ls /etc/zm2/eq 2>/dev/null | sed 's/^/preset=/' ;;
+  "route get") for s in spotify airplay upnp; do echo "route_$s=$(route_of $s)"; done ;;
+  "route set") case "$3" in spotify|airplay|upnp) ;; *) exit 2 ;; esac; case "$4" in dsp|pure) ;; *) exit 2 ;; esac
+    touch $ROUTES; grep -v "^$3=" $ROUTES > $ROUTES.t; echo "$3=$4" >> $ROUTES.t; mv $ROUTES.t $ROUTES; dsp_route; echo ok ;;
+  "dsp on")  systemctl enable --now zm2-dsp >/dev/null 2>&1; dsp_route; echo ok ;;
+  "dsp init") # one-time: each source gets its own alias, the engine idles until something plays into it
+    sed -i "s|APULSE_PLAYBACK_DEVICE:-[^}]*}|APULSE_PLAYBACK_DEVICE:-zm2-spotify}|" /usr/local/lib/zm2/soloist-run
+    sed -i "s|^\\(\\s*output_device = \\)\"[^\"]*\"|\\1\"zm2-airplay\"|" /etc/shairport-sync.conf
+    sed -i "s|^\\(\\s*device \\)\"zm2out\"|\\1\"zm2-upnp\"|; s|^\\(\\s*device \\)\"hw:CARD=[^\"]*\"|\\1\"zm2-upnp\"|" /etc/mpd.conf
+    dsp_route; systemctl enable --now zm2-dsp >/dev/null 2>&1
+    for u in soloist shairport-sync mpd; do systemctl is-active -q $u && systemctl restart $u; done; echo ok ;;
+  "dsp set") case "$3" in output|upsample|crossfeed|tube|preamp|dsee|dsee_mult|dsee_drx|headroom|hint_spotify|hint_airplay|hint_upnp) dsp_set "$3" "$4"; echo ok ;; *) exit 2 ;; esac ;;
+  "dsp eq")
+    if [ "$3" = off ]; then grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' $DSPC > $DSPC.t; mv $DSPC.t $DSPC; systemctl kill -s HUP zm2-dsp 2>/dev/null; echo ok
+    elif [ -f "/etc/zm2/eq/$3.txt" ]; then eq_load "/etc/zm2/eq/$3.txt" "$3"; echo ok; else echo "no preset"; exit 1; fi ;;
+  "dsp autoeq")   # zm2ctl dsp autoeq <headphone name>: fetch its AutoEQ profile
+    shift 2; want="$*"; mkdir -p /etc/zm2/eq; R=https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results
+    line=$(curl -sfm 20 $R/INDEX.md | grep -i -F -- "[$want" | head -1)
+    [ -n "$line" ] || { echo "not found"; exit 1; }
+    name=$(echo "$line" | sed -n 's/^- \[\(.*\)\](\.\/.*/\1/p'); path=$(echo "$line" | sed -n 's/.*](\.\/\(.*\)) by .*/\1/p')
+    curl -sfm 20 -o "/etc/zm2/eq/$name.txt" "$R/$path/$(echo "$name" | sed 's/ /%20/g; s/(/%28/g; s/)/%29/g')%20ParametricEQ.txt" || { echo "download failed"; exit 1; }
+    eq_load "/etc/zm2/eq/$name.txt" "$name"; echo "loaded $name" ;;
+
+  "status ")
+    # jack|volume|power|battery%|charging(0/1)
+    btl=$(amixer -c0 cget name='jack status btl' 2>/dev/null | sed -n 's/.*: values=//p')
+    se=$(amixer -c0 cget name='jack status se' 2>/dev/null | sed -n 's/.*: values=//p')
+    jack=none; [ "$se" != 0 ] && [ -n "$se" ] && jack=3.5; [ "$btl" = 1 ] && jack=4.4
+    echo "$jack|$(cat /etc/zm2/power_mode 2>/dev/null || echo battery)|$(cat /sys/class/power_supply/battery/capacity)|$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null || echo 0)|$(cat /sys/class/power_supply/battery/status 2>/dev/null | tr ' ' '_')" ;;
+  *) sed -n '2,8p' "$0"; exit 2 ;;
+esac

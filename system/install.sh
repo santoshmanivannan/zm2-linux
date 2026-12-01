@@ -1,0 +1,46 @@
+#!/bin/sh
+# Install the zm2 system onto a Debian bookworm arm64 root (run as root on the player, or in a chroot of the card).
+# Expects the repo at the current directory and these already built (see each directory's README):
+#   ui/zm2-ui  ui/zm2-bootanim  engine/zm2-dsp  system/zm2-batd  system/zm2-slot  system/zm2-novol.so
+#   modules: wlan.ko, touch/*.ko, snd-aloop.ko for your kernel build
+# NOTE: assembled from a working, hand-built player; not yet tested on a clean card. Read it first.
+set -e
+[ -f system/install.sh ] || { echo "run from the repo root"; exit 1; }
+export DEBIAN_FRONTEND=noninteractive
+L=/usr/local/lib/zm2
+
+echo "== packages"
+apt-get update
+apt-get install -y --no-install-recommends $(grep -vE '^(linux-|grub|firmware-)' system/packages.txt | tr '\n' ' ') \
+  fonts-dejavu-core fonts-wqy-zenhei systemd-timesyncd iptables jq python3 alsa-utils wpasupplicant avahi-daemon
+
+echo "== programs"
+install -d $L $L/kmods
+for f in system/bin/*; do install -m755 "$f" $L/; done
+for f in ui/zm2-ui ui/zm2-bootanim engine/zm2-dsp system/zm2-batd system/zm2-slot; do [ -f "$f" ] && install -m755 "$f" $L/ || echo "missing $f (build it first)"; done
+[ -f system/zm2-novol.so ] && install -m644 system/zm2-novol.so $L/
+install -m755 tools/zm2-shot.py /usr/local/bin/zm2-shot
+ln -sf $L/zm2ctl /usr/local/bin/zm2ctl; ln -sf $L/zm2-wifi /usr/local/bin/zm2-wifi; ln -sf $L/zm2-android /usr/local/bin/zm2-android
+
+echo "== configuration"
+install -d /etc/zm2
+for f in system/etc/zm2/*; do [ -e /etc/zm2/$(basename $f) ] || install -m644 "$f" /etc/zm2/; done
+install -m644 system/etc/asound.conf system/etc/shairport-sync.conf system/etc/mpd.conf system/etc/upmpdcli.conf system/etc/pggb-audio-link.conf /etc/
+install -m644 system/etc/modprobe.d/* /etc/modprobe.d/
+install -d /etc/systemd/journald.conf.d; install -m644 system/etc/journald.conf.d/* /etc/systemd/journald.conf.d/
+install -m644 system/etc/avahi/avahi-daemon.conf /etc/avahi/
+install -m644 system/etc/systemd/network/* /etc/systemd/network/
+
+echo "== services"
+cp -r system/systemd/* /etc/systemd/system/
+systemctl daemon-reload
+for u in system/systemd/zm2-*.service; do systemctl enable "$(basename $u)" || true; done
+systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon wpa_supplicant@wlan0 || true
+
+cat <<'M'
+Done. Next:
+  1. system/ssh-setup.sh <your-public-key>   (optional remote access)
+  2. dsee/fetch-from-device.sh                (Sony files from this player)
+  3. endpoints/*.sh                           (the streaming services you want)
+  4. reboot
+M

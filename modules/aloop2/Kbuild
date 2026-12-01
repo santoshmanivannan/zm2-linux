@@ -1,0 +1,2 @@
+obj-m += snd-aloop.o
+snd-aloop-objs := aloop.o

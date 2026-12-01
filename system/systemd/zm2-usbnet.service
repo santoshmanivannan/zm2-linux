@@ -1,0 +1,9 @@
+[Unit]
+Description=ZM2 USB network and shell (172.16.42.1)
+DefaultDependencies=no
+After=sysinit.target
+[Service]
+ExecStart=/usr/local/lib/zm2/zm2-usbnet
+Restart=always
+[Install]
+WantedBy=multi-user.target

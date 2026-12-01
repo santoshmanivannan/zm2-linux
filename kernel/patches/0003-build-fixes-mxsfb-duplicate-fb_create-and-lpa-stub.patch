@@ -1,0 +1,38 @@
+diff -Nru a/drivers/gpu/drm/mxsfb/mxsfb_drv.c b/drivers/gpu/drm/mxsfb/mxsfb_drv.c
+--- a/drivers/gpu/drm/mxsfb/mxsfb_drv.c	2026-12-01 14:44:45.166991288 +0000
++++ b/drivers/gpu/drm/mxsfb/mxsfb_drv.c	2026-12-01 14:44:45.168200520 +0000
+@@ -155,24 +155,6 @@
+ 	return drm_gem_fb_create(dev, file_priv, mode_cmd);
+ }
+ 
+-static struct drm_framebuffer *
+-mxsfb_fb_create(struct drm_device *dev, struct drm_file *file_priv,
+-		const struct drm_mode_fb_cmd2 *mode_cmd)
+-{
+-	const struct drm_format_info *info;
+-
+-	info = drm_get_format_info(dev, mode_cmd);
+-	if (!info)
+-		return ERR_PTR(-EINVAL);
+-
+-	if (mode_cmd->width * info->cpp[0] != mode_cmd->pitches[0]) {
+-		dev_dbg(dev->dev, "Invalid pitch: fb width must match pitch\n");
+-		return ERR_PTR(-EINVAL);
+-	}
+-
+-	return drm_gem_fb_create(dev, file_priv, mode_cmd);
+-}
+-
+ static const struct drm_mode_config_funcs mxsfb_mode_config_funcs = {
+ 	.fb_create		= mxsfb_fb_create,
+ 	.atomic_check		= mxsfb_atomic_helper_check,
+diff -Nru a/drivers/soc/imx/lpa_ctrl.c b/drivers/soc/imx/lpa_ctrl.c
+--- a/drivers/soc/imx/lpa_ctrl.c	2026-12-01 14:44:45.173869090 +0000
++++ b/drivers/soc/imx/lpa_ctrl.c	2026-12-01 14:44:45.175096969 +0000
+@@ -123,3 +123,6 @@
+ 
+ device_initcall(lpa_ctrl_init);
+ MODULE_LICENSE("GPL v2");
++
++bool imx_lpa_is_enabled(void) { return false; }
++EXPORT_SYMBOL(imx_lpa_is_enabled);

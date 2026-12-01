@@ -1,0 +1,11 @@
+[Unit]
+Description=Spotify Soloist (Spotify Connect)
+After=network-online.target sound.target zm2-audio.service
+Wants=network-online.target
+ConditionPathExists=/etc/soloist/env
+[Service]
+ExecStart=/usr/local/lib/zm2/soloist-run
+Restart=on-failure
+RestartSec=5
+[Install]
+WantedBy=multi-user.target

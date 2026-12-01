@@ -1,0 +1,13 @@
+[Unit]
+Description=ZM2 battery metrics
+After=local-fs.target
+
+[Service]
+ExecStart=/usr/local/lib/zm2/zm2-batd
+Nice=10
+CPUAffinity=0
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

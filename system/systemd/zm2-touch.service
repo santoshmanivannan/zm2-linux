@@ -1,0 +1,9 @@
+[Unit]
+Description=ZM2 touchscreen (Sony cyttsp5 driver, no firmware loader)
+After=sysinit.target
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c 'cd /usr/local/lib/zm2/touch; grep -q "^cyttsp5 " /proc/modules || insmod cyttsp5.ko; grep -q "^cyttsp5_i2c " /proc/modules || insmod cyttsp5_i2c.ko'
+[Install]
+WantedBy=multi-user.target

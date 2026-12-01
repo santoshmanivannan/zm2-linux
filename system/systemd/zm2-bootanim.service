@@ -1,0 +1,9 @@
+[Unit]
+Description=ZM2 boot animation
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service
+Before=sysinit.target
+[Service]
+ExecStart=/usr/local/lib/zm2/zm2-bootanim
+[Install]
+WantedBy=sysinit.target

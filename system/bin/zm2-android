@@ -1,0 +1,5 @@
+#!/bin/sh
+# Switch back to Sony's Android (slot a) and reboot.
+M=$(zm2-part misc) || { echo "misc not found"; exit 1; }
+zm2-slot $M active a || exit 1
+echo "Rebooting into Android..."; sync; sleep 1; reboot -f

@@ -1,0 +1,24 @@
+#!/bin/sh
+# Keep the USB link to a computer working:
+#  - if the USB-C port came up as host (both ends are dual-role, so it can go either way
+#    on a cold start), ask for a data-role swap to device and a power-role swap to sink
+#  - if a cable is connected but the host never configured the gadget, re-arm it (max 3x per plug)
+G=/sys/kernel/config/usb_gadget/zm2; P=/sys/class/typec/port0
+sleep 15
+while true; do
+  if [ -e $P/data_role ] && grep -q '\[host\]' $P/data_role && ls -d /sys/class/typec/port0-partner >/dev/null 2>&1; then
+    echo 'zm2-usb-watch: port is host, swapping to device' > /dev/kmsg
+    echo device > $P/data_role 2>/dev/null; sleep 2; echo sink > $P/power_role 2>/dev/null; sleep 3
+  fi
+  U=$(cat $G/UDC 2>/dev/null); [ -n "$U" ] || U=$(ls /sys/class/udc | grep -v dummy | head -1)
+  st=$(cat /sys/class/udc/$U/state 2>/dev/null); vb=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null)
+  if [ "$vb" = 1 ] && [ "$st" != configured ]; then
+    n=$((n+1))
+    if [ $n -ge 2 ] && [ ${tries:-0} -lt 3 ]; then tries=$((${tries:-0}+1))
+      echo "zm2-usb-watch: state=$st, re-arming gadget" > /dev/kmsg
+      echo '' > $G/UDC 2>/dev/null; sleep 1; echo $U > $G/UDC
+      sleep 3; ip link set usb0 up; ip addr replace 172.16.42.1/24 dev usb0; n=0
+    fi
+  else n=0; [ "$vb" = 1 ] || tries=0; fi
+  sleep 10
+done

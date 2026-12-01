@@ -1,0 +1,8 @@
+[Unit]
+Description=ZM2 audio setup (Sony DAC tables, jack following)
+After=sound.target
+[Service]
+ExecStart=/usr/local/lib/zm2/zm2-audio-init
+Restart=always
+[Install]
+WantedBy=multi-user.target

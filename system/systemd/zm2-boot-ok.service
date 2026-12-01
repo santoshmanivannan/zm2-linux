@@ -1,0 +1,8 @@
+[Unit]
+Description=ZM2 mark card boot good
+After=multi-user.target zm2-usbnet.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'rm -f /.zm2-boot-attempt; /usr/local/lib/zm2/zm2-slot $(/usr/local/lib/zm2/zm2-part misc) refresh b'
+[Install]
+WantedBy=multi-user.target

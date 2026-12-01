@@ -1,0 +1,8 @@
+[Unit]
+Description=ZM2 output sharing (Spotify gives the card back when idle)
+After=soloist.service
+[Service]
+ExecStart=/usr/local/lib/zm2/zm2-arbiter
+Restart=always
+[Install]
+WantedBy=multi-user.target

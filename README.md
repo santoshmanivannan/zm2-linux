@@ -1,0 +1,191 @@
+# zm2-linux
+
+A streaming-first Linux OS for the Sony NW-WM1ZM2, built to dual boot next to Sony's own Android without touching it.
+
+It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPlay 2, UPnP, HQPlayer NAA, PGGB-Audio-Link) with a bit-perfect path to the DAC, native DSD, Sony's own DSEE Ultimate for lossy streams, and a Direct DC power mode.
+
+> **Status: unmaintained.** This is a snapshot of a build that works on my unit, published for tinkerers who want to take it further. There is no support, no update schedule and no installer that does everything for you. Expect to need Linux, kernel and Android bootloader experience.
+
+> **Not affiliated with or endorsed by Sony.** Sony, Walkman, DSEE, DSEE Ultimate and S-Master are trademarks of Sony Group Corporation, used here only to describe compatibility. No Sony software is included in this repository.
+
+![Now playing](screenshots/01-now-playing-airplay-dsee.png)
+
+---
+
+## Contents
+
+- [What it does](#what-it-does)
+- [How it boots](#how-it-boots)
+- [Signal paths](#signal-paths)
+- [DSEE Ultimate](#dsee-ultimate)
+- [DSD](#dsd)
+- [Power](#power)
+- [Optimizations](#optimizations)
+- [What is and is not in this repo](#what-is-and-is-not-in-this-repo)
+- [Repository layout](#repository-layout)
+- [Building and installing](#building-and-installing)
+- [Recovery](#recovery)
+- [Known limits](#known-limits)
+- [Licenses and credits](#licenses-and-credits)
+- [Disclaimer](#disclaimer)
+
+---
+
+## What it does
+
+| Area | Details |
+|---|---|
+| Streaming | Roon Bridge (RAAT), Spotify Connect, AirPlay 2 (shairport-sync), UPnP / OpenHome renderer (MPD + upmpdcli), HQPlayer NAA, PGGB-Audio-Link. Each can be switched on or off on the player |
+| Now playing | Album art, track info and transport controls on the player for Spotify, Roon, AirPlay, UPnP and HQPlayer. Track names in most scripts (Latin, Cyrillic, Greek, Chinese, Japanese, Korean) |
+| Pure path | Roon, HQPlayer, PGGB and native DSD go straight to the DAC: no resampling, no software volume, no ALSA conversion |
+| DSP path | Spotify, AirPlay and UPnP go through a small engine by default, mainly for DSEE Ultimate. Each can be switched to the pure path |
+| DSEE Ultimate | Sony's own library, both stages (dynamic range and high-frequency restoration), per-source tuning |
+| DSD | Native DSD (not DoP), plus DSD Remaster through the ZM2's FPGA |
+| Engine options | Parametric EQ with AutoEQ lookup, crossfeed, tube-style harmonics, upsampler. All off by default |
+| Power | Battery, Care (Sony's gentler charge limit) and Direct DC, with optional automatic top-up and a battery statistics page |
+| UI | Touch UI built for the 720x1280 screen: big controls, on-screen keyboard, Wi-Fi setup, volume limit, high gain, time zone, themes, live engine health |
+| Safety | Volume starts at 20 at boot and whenever a different source takes over |
+
+## How it boots
+
+- The ZM2 has A/B boot slots. Sony's Android stays on **slot A**, untouched. Linux uses **slot B** for its kernel; the whole system lives on a microSD card (ext4, label `ZM2ROOT`).
+- If slot B fails to boot several times in a row, the bootloader falls back to Android by itself. The UI also has a **Switch to Android** button.
+- The kernel is Sony's published 5.4 GPL source for this model with the patches in `kernel/patches`.
+- If no card system is found, the kernel starts a small rescue system in RAM with a USB network link (`telnet 172.16.42.1`).
+
+## Signal paths
+
+```
+Pure:  Roon / HQPlayer NAA / PGGB / DSD ──────────────────────────────▶ DAC (hw:0,0)
+
+DSP:   Spotify / AirPlay / UPnP ─▶ loopback ─▶ zm2-dsp ─▶ DSEE helper ─▶ DAC (hw:0,0)
+                                    (clocked by the DAC)  (Sony library)
+```
+
+Bit-perfect behaviour was checked on the player with a read-only ALSA probe (`tools/zm2-tap.c`), not taken on trust:
+
+| Source | Result |
+|---|---|
+| Roon, Qobuz FLAC 24/96 | Opened as raw `hw:` device, S32 carrying exactly 24 bits, no samples altered |
+| PGGB-Audio-Link, 176.4k and 352.8k | Reaches the DAC exactly as sent |
+| HQPlayer NAA | Works, not bit-checked |
+
+![Signal path and engine health](screenshots/02-signal-path-engine-health.png)
+
+## DSEE Ultimate
+
+- Runs **Sony's unmodified DSEE Ultimate library** inside a minimal Android 11 sandbox on Linux, driven by a small helper (`dsee/`). It is not a reimplementation.
+- The library and its model files come **from your own player** at install time (`dsee/fetch-from-device.sh`). They are not in this repository.
+- Both stages: dynamic range restoration (DRX) and high-frequency / bit-depth restoration (DSX), output at 4x (for example 44.1k in, 176.4k out).
+- Per-source tuning: Lossless, Lossy, AAC 256, MP3 and Fun (lossy tuning at any input rate).
+- 3 dB of headroom after DSEE so restored peaks never clip.
+- Measured: about 6 ms of processing per 23 ms block on one core, zero dropouts.
+
+![DSEE tuning](screenshots/03-dsee-ultimate-tuning.png)
+
+## DSD
+
+- Native DSD playback. The stock i.MX8 SAI driver sent DSD LSB-first, which plays as hiss; `kernel/patches` fixes the bit order.
+- DSD Remaster: PCM is upsampled to 352.8/384k and converted to DSD by the ZM2's FPGA, the same hardware path Sony uses.
+
+## Power
+
+| Mode | Behaviour |
+|---|---|
+| Battery | Normal charging |
+| Care | Sony's gentler charge limit |
+| Direct DC | With USB power connected, charging stops and USB runs the player; the battery stays connected as a backup |
+
+Direct DC auto top-up (default `40 60 15` in `/etc/zm2/topup`): below 40% while idle, charge to 60% and return to Direct DC; below 15%, charge even while playing.
+
+![Power](screenshots/06-power-direct-dc.png)
+
+## Optimizations
+
+None of these change the audio data. The aim is a quiet, steady machine feeding the DAC.
+
+| Optimization | Detail |
+|---|---|
+| Core split | Core 3: audio engine, DSEE and the DAC's SAI/SDMA interrupts. Core 2: streaming apps. Cores 0-1: everything else |
+| Fixed clock | CPU fixed at 1.2 GHz, deep idle state disabled on cores 2 and 3 |
+| Real-time | Engine and DSEE at SCHED_FIFO with memory locked; forced interruptions of DSEE went from tens of thousands per session to a handful |
+| DAC-clocked loopback | `modules/aloop2`: mainline aloop backported to 5.4 and driven by the DAC's own clock, so the DSP path needs no rate correction |
+| Event-driven services | Spotify watcher and jack/volume watcher rewritten without polling; program launches during playback went from ~14/s to ~1/s |
+| Misc | Journal in RAM, Wi-Fi power save off, no Bluetooth, NTP via systemd-timesyncd |
+| Footprint | ~255 MB RAM used with Spotify and PGGB running, of ~3.4 GB |
+
+The core split, fixed clock and idle settings sit behind the **Quiet mode** switch in Settings.
+
+## What is and is not in this repo
+
+| Included | Not included (you supply it) |
+|---|---|
+| Kernel patches and config | Sony's DSEE library, model and parameter files |
+| UI, audio engine, DSEE helper, system scripts and services | Sony's DAC tables, Wi-Fi firmware and Android images used by the DSEE sandbox |
+| Out-of-tree module sources (DAC-clocked loopback) and patches | RoonBridge, HQPlayer NAA (networkaudiod), PGGB-Audio-Link, Spotify Connect binaries |
+| Install, fetch and recovery scripts | Your own Spotify developer API key |
+| Screenshots and engineering notes | |
+
+All Sony files are copied from **your own unit** by the fetch scripts. Third-party endpoints are downloaded from their vendors by the install scripts, under their own licenses.
+
+## Repository layout
+
+```
+kernel/        patches against Sony's 5.4 GPL source, .config, boot command line, mkbootimg (header v3)
+initramfs/     init: card boot with fallback counter, RAM rescue system, USB network link
+modules/       aloop2 (DAC-clocked loopback), Wi-Fi driver patch, touch driver build notes
+engine/        zm2-dsp: capture, DSEE hand-off, EQ/crossfeed/tube/upsampler, headroom, DAC output
+dsee/          bionic helper (no NDK), sandbox setup, fetch-from-device.sh
+ui/            zm2-ui (LVGL 9.2): sources, fonts, lv_conf.h, Makefile
+system/        zm2ctl, watchers, battery daemon, Direct DC top-up, systemd units, ALSA config, install.sh
+endpoints/     install scripts for each streaming service
+tools/         zm2-tap (bit-perfect probe), zm2-shot (UI test driver), listen/measure scripts
+mac/           Wi-Fi and Spotify key setup over USB, card backup
+docs/          engineering log (measurements, bugs and fixes), DSEE interface notes
+screenshots/
+```
+
+## Building and installing
+
+This is an outline, not a one-command installer. The scripts were assembled from a working, hand-built player and **have not been tested on a clean install yet**. Read each one before running it.
+
+1. **Unlock and prepare.** The bootloader must be unlocked (fastboot). Back up the whole device first.
+2. **Kernel and modules.** Unpack Sony's WM1ZM2 kernel source, apply `kernel/patches`, build with `kernel/config`, build `modules/`, pack with `kernel/mkbootimg_v3.py` and the initramfs (see `kernel/README.md`, `initramfs/README.md`, `modules/README.md`).
+3. **Programs.** Build `ui/`, `engine/`, `dsee/` and the helpers in `system/` (each directory has a README).
+4. **Card.** Make an ext4 partition labelled `ZM2ROOT` on a microSD card and unpack a Debian bookworm arm64 rootfs onto it.
+5. **Flash and boot.** `fastboot flash boot_b boot.img`, `fastboot set_active b`, `fastboot reboot`. If the card system is not ready yet, the RAM rescue system comes up on USB.
+6. **Install.** On the player: `system/install.sh`, then optionally `system/ssh-setup.sh "<your public key>"`.
+7. **Sony files.** `dsee/fetch-from-device.sh` copies the DSEE sandbox images, firmware and DAC tables from your own unit's Android partitions.
+8. **Endpoints.** Run the scripts in `endpoints/` for the services you want. Spotify Connect needs your own Soloist API key (`mac/zm2-spotify-setup`).
+
+`fastboot boot <img>` does **not** RAM-boot on this bootloader; it boots the flashed slot. Every kernel test is a real flash, so keep a known-good `boot.img`.
+
+## Recovery
+
+- Linux will not boot: power-cycle until the bootloader falls back to Android (it does after several failed attempts), then `adb reboot bootloader`, `fastboot flash boot_b <good boot.img>`, `fastboot set_active b`, `fastboot reboot`.
+- Card system fails: the RAM rescue system comes up on USB (`telnet 172.16.42.1`). Mount the card, fix it, delete `/.zm2-boot-attempt`, reboot.
+- Back to Sony only: `fastboot set_active a`.
+
+## Known limits
+
+- No Bluetooth.
+- PGGB-Audio-Link must use Wi-Fi. Over a Mac's USB network link the stream arrived too slowly; the player refuses PAL on the USB link (`system/zm2-usb-nopal.service`).
+- Indian scripts in track names are not shaped correctly (no HarfBuzz).
+- Kernel isolation (`isolcpus`, `nohz_full`) was tried and hung the board; it is not used.
+- HQPlayer NAA has not been bit-checked.
+- The USB network link (172.16.42.1) offers a root shell over telnet with no password, for recovery. It is only reachable through the USB cable, not over Wi-Fi.
+
+## Licenses and credits
+
+| Part | License |
+|---|---|
+| Kernel patches, `modules/` | GPL-2.0 (derived from the Linux kernel and Sony's GPL sources) |
+| Everything else written for this project | MIT (see `LICENSE`) |
+| Included third-party files (stb_image, generated Montserrat / Font Awesome fonts) | See `THIRD-PARTY.md` |
+| LVGL, DejaVu, WenQuanYi Zen Hei, shairport-sync, MPD, upmpdcli, Debian packages | Not included; fetched from their projects under their own licenses |
+
+Built on Sony's published GPL kernel source for the NW-WM1ZM2, and on the work of the LVGL, shairport-sync, MPD and Debian projects.
+
+## Disclaimer
+
+This involves unlocking and flashing your player. It can brick it and may affect your warranty. Everything here is provided as is, without warranty of any kind. You are responsible for anything you do with it.

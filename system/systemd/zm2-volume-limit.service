@@ -1,0 +1,8 @@
+[Unit]
+Description=ZM2 volume limit for app volume controls
+Before=roonbridge.service soloist.service mpd.service shairport-sync.service
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'for p in /sys/module/*/parameters/zm2_volume_limit; do cat /etc/zm2/volume_limit > $p; done'
+[Install]
+WantedBy=multi-user.target

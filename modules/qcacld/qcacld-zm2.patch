@@ -1,0 +1,55 @@
+diff --git a/CORE/HDD/src/wlan_hdd_cfg80211.c b/CORE/HDD/src/wlan_hdd_cfg80211.c
+index 9f7b932..0dd0079 100644
+--- a/CORE/HDD/src/wlan_hdd_cfg80211.c
++++ b/CORE/HDD/src/wlan_hdd_cfg80211.c
+@@ -832,6 +832,11 @@ struct cfg_hostapd_edca {
+ 	uint8_t enable;
+ };
+ 
++enum wlan_hdd_vendor_ie_access_policy {
++	WLAN_HDD_VENDOR_IE_ACCESS_NONE = 0,
++	WLAN_HDD_VENDOR_IE_ACCESS_ALLOW_IF_LISTED,
++};
++
+ #ifdef WLAN_NL80211_TESTMODE
+ enum wlan_hdd_tm_attr
+ {
+@@ -853,10 +858,6 @@ enum wlan_hdd_tm_cmd
+ 
+ #define WLAN_HDD_TM_DATA_MAX_LEN    5000
+ 
+-enum wlan_hdd_vendor_ie_access_policy {
+-	WLAN_HDD_VENDOR_IE_ACCESS_NONE = 0,
+-	WLAN_HDD_VENDOR_IE_ACCESS_ALLOW_IF_LISTED,
+-};
+ 
+ static const struct nla_policy wlan_hdd_tm_policy[WLAN_HDD_TM_ATTR_MAX + 1] =
+ {
+diff --git a/CORE/UTILS/FWLOG/dbglog_host.c b/CORE/UTILS/FWLOG/dbglog_host.c
+index 47c6b20..92396dc 100644
+--- a/CORE/UTILS/FWLOG/dbglog_host.c
++++ b/CORE/UTILS/FWLOG/dbglog_host.c
+@@ -64,6 +64,11 @@
+ 
+ #define ATH_MODULE_NAME fwlog
+ #include <a_debug.h>
++/* zm2: no relayfs CFR capture */
++#define relay_open(...) NULL
++#define relay_flush(x) do { } while (0)
++#define relay_close(x) do { } while (0)
++#define relay_write(...) do { } while (0)
+ #define FWLOG_DEBUG   ATH_DEBUG_MAKE_MODULE_MASK(0)
+ 
+ #define DBG_STRING(id) [id] = #id
+diff --git a/Kbuild b/Kbuild
+index 684aeeb..f5f80f5 100644
+--- a/Kbuild
++++ b/Kbuild
+@@ -1042,7 +1042,6 @@ CDEFINES :=	-DANI_LITTLE_BYTE_ENDIAN \
+ 		-DWLAN_WAKEUP_EVENTS \
+ 		-DFEATURE_WLAN_RA_FILTERING\
+ 	        -DWLAN_KD_READY_NOTIFIER \
+-		-DWLAN_NL80211_TESTMODE \
+ 		-DFEATURE_WLAN_LPHB \
+ 		-DFEATURE_WLAN_PAL_TIMER_DISABLE \
+ 		-DFEATURE_WLAN_PAL_MEM_DISABLE \

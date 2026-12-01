@@ -1,0 +1,8 @@
+[Unit]
+Description=ZM2 power mode and status light
+After=sysinit.target
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/zm2/zm2ctl power restore
+[Install]
+WantedBy=multi-user.target

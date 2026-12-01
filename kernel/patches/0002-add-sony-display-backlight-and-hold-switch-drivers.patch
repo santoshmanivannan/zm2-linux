@@ -1,0 +1,2958 @@
+diff -Nru a/drivers/gpu/drm/panel/Makefile b/drivers/gpu/drm/panel/Makefile
+--- a/drivers/gpu/drm/panel/Makefile	2026-12-01 14:44:45.116920253 +0000
++++ b/drivers/gpu/drm/panel/Makefile	2026-12-01 14:44:45.118137428 +0000
+@@ -39,3 +39,4 @@
+ obj-$(CONFIG_DRM_PANEL_TPO_TPG110) += panel-tpo-tpg110.o
+ obj-$(CONFIG_DRM_PANEL_TRULY_NT35597_WQXGA) += panel-truly-nt35597.o
+ obj-$(CONFIG_DRM_PANEL_WKS_101WX001) += panel-wks-101wx001.o
++obj-y += panel-sitronix-st7703-icx.o
+diff -Nru a/drivers/gpu/drm/panel/panel-sitronix-st7703-icx.c b/drivers/gpu/drm/panel/panel-sitronix-st7703-icx.c
+--- a/drivers/gpu/drm/panel/panel-sitronix-st7703-icx.c	1970-01-01 00:00:00.000000000 +0000
++++ b/drivers/gpu/drm/panel/panel-sitronix-st7703-icx.c	2026-12-01 14:44:45.111810492 +0000
+@@ -0,0 +1,1070 @@
++/*
++ * SITRONIX ST7703 panel driver.
++ *
++ * Copyright (C) 2011-2014 Freescale Semiconductor, Inc.
++ * Copyright 2018, 2019, 2020, 2021, 2022, 2023 Sony Corporation
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License version 2 as
++ * published by the Free Software Foundation.
++ *
++ * This driver is based on Samsung s6e8aa0 panel driver.
++ * This driver is based on Himax hx8369a panel driver.
++ * This driver is based on Himax hx83102d panel driver.
++ */
++
++#include <drm/drmP.h>
++#include <drm/drm_mipi_dsi.h>
++#include <drm/drm_panel.h>
++#include <drm/drm_modeset_helper.h>
++
++#include <linux/gpio/consumer.h>
++#include <linux/of_device.h>
++#include <linux/regulator/consumer.h>
++#include <linux/jiffies.h>
++#include <linux/gpio.h>
++#include <linux/interrupt.h>
++#include <linux/kthread.h>
++#include <linux/backlight.h>
++#include <linux/touchscreen.h>
++#include <video/mipi_display.h>
++#include <video/of_videomode.h>
++#include <video/videomode.h>
++
++#define SETDISP		0xb2
++#define SETRGBIF	0xb3
++#define SETCYC		0xb4
++#define SETBGP		0xb5
++#define SETVCOM		0xb6
++#define SETPOWER_EXT	0xb8
++#define SETEXTC		0xb9
++#define SETMIPI		0xba
++#define SETVDC		0xbc
++#define SETPCR		0xbf
++#define SETSCR		0xc0
++#define SETPOWER	0xc1
++#define SETEQ		0xe3
++#define SETECO		0xc6
++#define SETIO		0xc7
++#define SETPANEL	0xcc
++#define SETGAMMA	0xe0
++#define SETGIP1		0xe9
++#define SETGIP2		0xea
++#define GETID		0x04
++
++#define ESD_CHECK_PERIOD	(1 * HZ)
++#define ESD_CHECK_TIME		(5 * HZ)
++
++#define ST7703_PANEL_ID_0X38	0x38
++#define ST7703_PANEL_ID_0X01	0x01
++
++static const u32 st7703_bus_formats[] = {
++	MEDIA_BUS_FMT_RGB888_1X24,
++};
++
++struct st7703_panel_desc {
++	const struct drm_display_mode *mode;
++
++	/* ms */
++	unsigned int power_on_delay;
++	unsigned int reset_delay;
++
++	unsigned int dsi_lanes;
++};
++
++struct st7703 {
++	struct device *dev;
++	struct drm_panel panel;
++
++	const struct st7703_panel_desc *pd;
++	struct delayed_work esdwork;
++	int te_irq;
++	int te_count;
++	u16 fps;
++	struct completion te_comp;
++	struct workqueue_struct *esdqueue;
++	struct regulator_bulk_data supplies[5];
++	struct gpio_desc *reset_gpio;
++	struct gpio_desc *bs_gpio[4];
++	u8 res_sel;
++	struct videomode vm;
++	bool prepared;
++	bool enabled;
++	struct gpio_desc *lcd_pwrp_gpio;
++	struct gpio_desc *lcd_pwrn_gpio;
++	struct gpio_desc *lcd_te_gpio;
++	struct backlight_device *backlight;
++	struct touchscreen_device *tsc;
++};
++
++static void st7703_dsi_set_maximum_return_packet_size(struct st7703 *ctx,
++						       u16 size);
++
++static irqreturn_t st7703_te_isr(int irq, void *data)
++{
++	struct st7703 *ctx = data;
++
++	ctx->te_count++;
++	return IRQ_HANDLED;
++}
++
++static int st7703_panel_restore_thread(void *arg)
++{
++	struct st7703 *ctx = (struct st7703 *)arg;
++	struct drm_device *dev = ctx->panel.drm;
++	int ret;
++
++	dev_info(ctx->dev, "panel restore start.\n");
++	ret = drm_mode_config_helper_suspend(dev);
++	if (ret < 0) {
++		dev_err(ctx->dev, "%s suspend failed: %d\n", __func__, ret);
++		return ret;
++	}
++	ret = drm_mode_config_helper_resume(dev);
++	if (ret < 0) {
++		dev_err(ctx->dev, "%s resume failed: %d\n", __func__, ret);
++		return ret;
++	}
++
++	dev_info(ctx->dev, "panel restore done.\n");
++	return 0;
++}
++
++static void st7703_esd_work(struct work_struct *work)
++{
++	struct delayed_work *dwork = to_delayed_work(work);
++	struct st7703 *ctx = container_of(dwork, struct st7703, esdwork);
++	struct task_struct *th;
++	int ret;
++	u16 detect_time, fps_detect, fps_lower_limit;
++	u64 start_jiff, diff_jiff;
++
++	ctx->te_count = 0;
++	start_jiff = jiffies;
++	enable_irq(ctx->te_irq);
++	ret = wait_for_completion_timeout(&ctx->te_comp, ESD_CHECK_TIME);
++	disable_irq(ctx->te_irq);
++	diff_jiff = jiffies - start_jiff;
++
++	dev_dbg(ctx->dev, "te_count = %d %llu HZ:%d timeout:%d\n",
++		ctx->te_count, diff_jiff, HZ, ret);
++	if (diff_jiff >= ESD_CHECK_TIME) {
++		detect_time = (diff_jiff * 100) / HZ;
++		fps_detect = (ctx->te_count * 100) / detect_time;
++		fps_lower_limit = ctx->fps - (ctx->fps / 10);
++		if (fps_detect <= fps_lower_limit) {
++			dev_warn(ctx->dev,
++				"Electrostatic detection! te_count = %d %llu HZ:%d fps:%d\n",
++				ctx->te_count, diff_jiff, HZ, fps_detect);
++			th = kthread_run(st7703_panel_restore_thread, ctx,
++				"st7703_panel_restore_thread");
++			if (IS_ERR(th))
++				dev_err(ctx->dev, "te_count kthread_run err.\n");
++		}
++	}
++	queue_delayed_work(ctx->esdqueue, &ctx->esdwork, ESD_CHECK_PERIOD);
++}
++
++static inline struct st7703 *panel_to_st7703(struct drm_panel *panel)
++{
++	return container_of(panel, struct st7703, panel);
++}
++
++static int st7703_dcs_write(struct st7703 *ctx, const char *func,
++			      const void *data, size_t len)
++{
++	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
++	ssize_t ret;
++
++	ret = mipi_dsi_generic_write(dsi, data, len);
++	if (ret < 0) {
++		dev_err(ctx->dev, "%s failed: %ld\n", func, ret);
++		return ret;
++	}
++
++	return ret;
++}
++
++#define st7703_dcs_write_seq_static(ctx, seq...) \
++({ \
++	static const u8 d[] = { seq }; \
++	st7703_dcs_write(ctx, __func__, d, ARRAY_SIZE(d)); \
++})
++
++static void st7703_dsi_0x38_panel_init(struct st7703 *ctx)
++{
++	dev_dbg(ctx->dev, "%s send initial code\n", __func__);
++
++	//Set DSI
++	st7703_dcs_write_seq_static(ctx, SETMIPI, 0x33, 0x81,
++		0x05, 0xF9, 0x10, 0x10, 0x20, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0x00, 0x44, 0x25, 0x00, 0x91,
++		0x0A, 0x00, 0x00, 0x02, 0x4F, 0x11, 0x00, 0x00,
++		0x37);
++	//Set ECP
++	st7703_dcs_write_seq_static(ctx, SETPOWER_EXT, 0x75);
++	//Set PCR
++	st7703_dcs_write_seq_static(ctx, SETPCR, 0x02, 0x11, 0x00);
++	//Set RGB
++	st7703_dcs_write_seq_static(ctx, SETRGBIF, 0x07, 0x0B, 0x1E,
++		0x1E, 0x03, 0xFF, 0x00, 0x00, 0x00, 0x00);
++	//Set SCR
++	st7703_dcs_write_seq_static(ctx, SETSCR, 0x73, 0x73, 0x50,
++		0x50, 0x00, 0x00, 0x08, 0x70, 0x00);
++	//Set VDC
++	st7703_dcs_write_seq_static(ctx, SETVDC, 0x46);
++	//Set Panel
++	//st7703_dcs_write_seq_static(ctx, SETPANEL, 0x0B);
++	st7703_dcs_write_seq_static(ctx, SETPANEL, 0x07);
++	//Set Panel inversion
++	st7703_dcs_write_seq_static(ctx, SETCYC, 0x80);
++	//Set RSO
++	st7703_dcs_write_seq_static(ctx, SETDISP, 0xC8, 0x12, 0x30);
++	//Set EQ
++	st7703_dcs_write_seq_static(ctx, SETEQ, 0x07, 0x07, 0x0B,
++		0x0B, 0x03, 0x0B, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x80,
++		0xC0, 0x10);
++	//Set POWER
++	st7703_dcs_write_seq_static(ctx, SETPOWER, 0x82, 0x80, 0x35,
++		0x35, 0x99, 0xF1, 0x7F, 0x7F, 0x3F, 0x3F, 0x3F, 0x3F);
++	//Set ECO
++	st7703_dcs_write_seq_static(ctx, SETECO, 0x01, 0x00, 0xFF,
++		0xFF, 0x00, 0x20);
++	//Set IO
++	st7703_dcs_write_seq_static(ctx, SETIO, 0x10, 0x00);
++	//Set BGP
++	st7703_dcs_write_seq_static(ctx, SETBGP, 0x0B, 0x0B);
++	//Set BGP
++	st7703_dcs_write_seq_static(ctx, SETVCOM, 0x68, 0x68);
++	//Set GIP
++	st7703_dcs_write_seq_static(ctx, SETGIP1, 0xC2, 0x10, 0x04, 0x05,
++		0x00, 0x05, 0xA0, 0x12, 0x31, 0x23, 0x1F, 0x80, 0x05, 0xE2,
++		0x17, 0x08, 0x0C, 0x00, 0x0C, 0x00, 0x00, 0x00, 0x0C, 0x00,
++		0x0C, 0x00, 0x00, 0x00, 0x88, 0x64, 0x64, 0x20, 0x88, 0x88,
++		0x88, 0x88, 0x88, 0x02, 0x88, 0x88, 0x75, 0x75, 0x31, 0x88,
++		0x88, 0x88, 0x88, 0x88, 0x13, 0x88, 0x00, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00);
++	//Set GIP2
++	st7703_dcs_write_seq_static(ctx, SETGIP2, 0x00, 0x1A, 0x00, 0x00,
++		0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x88, 0x13,
++		0x13, 0x57, 0x88, 0x88, 0x88, 0x88, 0x88, 0x75, 0x88, 0x88,
++		0x02, 0x02, 0x46, 0x88, 0x88, 0x88, 0x88, 0x88, 0x64, 0x88,
++		0x23, 0x08, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++		0x10, 0x05, 0xB0, 0x00, 0x00, 0x00, 0x00);
++	//Set GAMMA
++	st7703_dcs_write_seq_static(ctx, SETGAMMA, 0x0F, 0x1D, 0x24, 0x33,
++		 0x34, 0x3F, 0x4C, 0x48, 0x08, 0x11, 0x12, 0x15, 0x12, 0x13,
++		 0x14, 0x13, 0x1A, 0x00, 0x09, 0x09, 0x25, 0x24, 0x2F, 0x3B,
++		 0x31, 0x06, 0x08, 0x09, 0x0D, 0x10, 0x0D, 0x10, 0x0F, 0x0C);
++}
++
++static void st7703_dsi_0x01_panel_init(struct st7703 *ctx)
++{
++	dev_dbg(ctx->dev, "%s send initial code\n", __func__);
++
++	//Set DSI
++	st7703_dcs_write_seq_static(ctx, SETMIPI, 0x33, 0x81,
++		0x05, 0xF9, 0x0E, 0x06, 0x20, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0x00, 0x44, 0x25, 0x00, 0x91,
++		0x0A, 0x00, 0x00, 0x01, 0x4F, 0x11, 0x00, 0x00,
++		0x37);
++	//Set ECP
++	st7703_dcs_write_seq_static(ctx, SETPOWER_EXT, 0x76);
++	//Set PCR
++	st7703_dcs_write_seq_static(ctx, SETPCR, 0x02, 0x11, 0x00);
++	//Set RGB
++	st7703_dcs_write_seq_static(ctx, SETRGBIF, 0x10, 0x10, 0x28,
++		0x28, 0x03, 0xFF, 0x00, 0x00, 0x00, 0x00);
++	//Set SCR
++	st7703_dcs_write_seq_static(ctx, SETSCR, 0x73, 0x73, 0x50,
++		0x50, 0x00, 0x00, 0x12, 0x70, 0x00);
++	//Set VDC
++	st7703_dcs_write_seq_static(ctx, SETVDC, 0x4E);
++	//Set Panel
++	st7703_dcs_write_seq_static(ctx, SETPANEL, 0x07);
++	//Set Panel inversion
++	st7703_dcs_write_seq_static(ctx, SETCYC, 0x80);
++	//Set RSO
++	st7703_dcs_write_seq_static(ctx, SETDISP, 0xC8, 0x12, 0xF0);
++	//Set EQ
++	st7703_dcs_write_seq_static(ctx, SETEQ, 0x03, 0x03, 0x03,
++		0x03, 0x00, 0x03, 0x00, 0x00, 0x00, 0x00, 0xFF, 0x80,
++		0xC0, 0x10);
++	//Set POWER
++	st7703_dcs_write_seq_static(ctx, SETPOWER, 0x83, 0x00, 0x32,
++		0x32, 0x99, 0xF1, 0xAF, 0xAF, 0x8C, 0x8C, 0x37, 0x37);
++	//Set ECO
++	st7703_dcs_write_seq_static(ctx, SETECO, 0x82, 0x00, 0xBF,
++		0xFF, 0x00, 0xE0);
++	//Set IO
++	st7703_dcs_write_seq_static(ctx, SETIO, 0x10);
++	//Set BGP
++	st7703_dcs_write_seq_static(ctx, SETBGP, 0x13, 0x13);
++	//Set VCOM
++	st7703_dcs_write_seq_static(ctx, SETVCOM, 0x77, 0x77);
++	//Set GIP
++	st7703_dcs_write_seq_static(ctx, SETGIP1, 0xC8, 0x10, 0x06, 0x05,
++		0x01, 0x80, 0x5C, 0x12, 0x31, 0x23, 0x4F, 0x82, 0x80, 0x5C,
++		0x47, 0x08, 0x00, 0x20, 0x02, 0x00, 0x00, 0x00, 0x00, 0x20,
++		0x02, 0x00, 0x00, 0x00, 0xF5, 0x88, 0x87, 0x75, 0x53, 0x31,
++		0x11, 0x88, 0x88, 0x88, 0x88, 0xF4, 0x88, 0x86, 0x64, 0x42,
++		0x20, 0x00, 0x88, 0x88, 0x88, 0x88, 0x00, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 ,0x00, 0x00);
++	//Set GIP2
++	st7703_dcs_write_seq_static(ctx, SETGIP2, 0x00, 0x1A, 0x00, 0x00,
++		0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0x80, 0xF8,
++		0x80, 0x02, 0x24, 0x46, 0x64, 0x88, 0x88, 0x88, 0x88, 0x81,
++		0xF8, 0x81, 0x13, 0x35, 0x57, 0x75, 0x88, 0x88, 0x88, 0x88,
++		0x23, 0x00, 0x00, 0x00, 0xC6, 0x00, 0x00, 0x00, 0x00, 0x00,
++		0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
++		0x40, 0x80, 0x5C, 0x00, 0x00, 0x00, 0x00);
++	//Set GAMMA
++	st7703_dcs_write_seq_static(ctx, SETGAMMA, 0x00, 0x1A, 0x1F, 0x2D,
++		0x32, 0x3F, 0x4F, 0x41, 0x07, 0x0C, 0x0C, 0x11, 0x12, 0x10,
++		0x13, 0x11, 0x19, 0x00, 0x1A, 0x1F, 0x2D, 0x32, 0x3F, 0x4F,
++		0x41, 0x07, 0x0C, 0x0C, 0x11, 0x12, 0x10, 0x13, 0x11, 0x19);
++}
++
++static int st7703_dsi_set_extension_command(struct st7703 *ctx)
++{
++	int ret;
++	const u8 st7703_extension_command[] = { SETEXTC, 0xF1, 0x12, 0x83 };
++
++	ret = st7703_dcs_write(ctx, __func__, st7703_extension_command,
++				ARRAY_SIZE(st7703_extension_command));
++	if (ret < 0) {
++		dev_err(ctx->dev, "%s failed: %d\n", __func__, ret);
++		return ret;
++	}
++
++	usleep_range(10000, 11000);
++	return ret;
++}
++
++static void st7703_dsi_set_maximum_return_packet_size(struct st7703 *ctx,
++						       u16 size)
++{
++	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
++	int ret;
++
++	ret = mipi_dsi_set_maximum_return_packet_size(dsi, size);
++	if (ret < 0)
++		dev_err(ctx->dev,
++			"error %d setting maximum return packet size to %d\n",
++			ret, size);
++}
++
++static int st7703_dsi_check_panel_id(struct st7703 *ctx, u8 *data)
++{
++	struct mipi_dsi_device *device = to_mipi_dsi_device(ctx->dev);
++	int ret;
++	size_t len = 3;
++
++	ret = mipi_dsi_set_maximum_return_packet_size(device, len);
++	if (ret < 0) {
++		dev_err(ctx->dev, "failed(%d): set max packet size to %d\n",
++			ret, len);
++		return ret;
++	}
++
++	ret = mipi_dsi_dcs_read(device, GETID, data, len);
++	if (ret < 0) {
++		dev_err(ctx->dev, "failed(%d): read mipi dsi(%#x)\n", ret, GETID);
++		return ret;
++	}
++	dev_dbg(ctx->dev, "%s panel id = 0x%02x 0x%02x 0x%02x\n",
++		__func__, data[0], data[1], data[2]);
++
++	return ret;
++
++}
++
++static int st7703_dsi_set_sequence(struct st7703 *ctx)
++{
++	int ret;
++	u8 id_data[128] = {0};
++
++	ret = st7703_dsi_set_extension_command(ctx);
++	if (ret < 0) {
++		dev_err(ctx->dev, "%s failed: %d\n", __func__, ret);
++		return ret;
++	}
++
++	ret = st7703_dsi_check_panel_id(ctx, id_data);
++	if (ret < 0) {
++		dev_err(ctx->dev, "%s failed: read panel id (%d)\n",
++			__func__, ret);
++		return ret;
++	}
++
++	switch (id_data[0]) {
++	case ST7703_PANEL_ID_0X38:
++		st7703_dsi_0x38_panel_init(ctx);
++		break;
++	case ST7703_PANEL_ID_0X01:
++		st7703_dsi_0x01_panel_init(ctx);
++		break;
++	default:
++		dev_err(ctx->dev, "%s Unsupported panel id(0x%02x). Use backup\n",
++			__func__, id_data[0]);
++		st7703_dsi_0x38_panel_init(ctx);
++		break;
++	}
++
++	return ret;
++}
++
++static int st7703_dsi_disable(struct drm_panel *panel)
++{
++	struct st7703 *ctx = panel_to_st7703(panel);
++	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
++	struct device *dev = &dsi->dev;
++	int ret;
++
++	if (!ctx->enabled)
++		return 0;
++
++	if (ctx->tsc) {
++		ctx->tsc->power = FB_BLANK_POWERDOWN;
++		touchscreen_update_status(ctx->tsc);
++	}
++
++	if (ctx->backlight) {
++		ctx->backlight->props.power = FB_BLANK_POWERDOWN;
++		ctx->backlight->props.state |= BL_CORE_FBBLANK;
++		backlight_update_status(ctx->backlight);
++		usleep_range(40000, 100000);
++	}
++
++	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++
++	ret = mipi_dsi_dcs_set_display_off(dsi);
++	if (ret) {
++		DRM_DEV_ERROR(dev,
++			 "Fail to display off, continue disable sequence\n");
++		/* Continue to turn off LCD and handle panel "state" properly */
++	}
++
++	usleep_range(5000, 10000);
++
++	complete(&ctx->te_comp);
++	cancel_delayed_work_sync(&ctx->esdwork);
++
++	/* TE pulse is turn off by setting to sleep mode */
++	ret = mipi_dsi_dcs_enter_sleep_mode(dsi);
++	if (ret) {
++		DRM_DEV_ERROR(dev,
++			 "Fail to Sleep In, continue disable sequence\n");
++		/* Continue to turn off LCD and handle panel "state" properly */
++	}
++
++	usleep_range(10000, 15000);
++
++	dev_info(ctx->dev, "st7703 disabled\n");
++
++	ctx->enabled = false;
++
++	return 0;
++}
++
++static int st7703_dsi_unprepare(struct drm_panel *panel)
++{
++	struct st7703 *ctx = panel_to_st7703(panel);
++	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
++	struct device *dev = &dsi->dev;
++
++	if (!ctx->prepared)
++		return 0;
++
++	if (ctx->enabled) {
++		DRM_DEV_ERROR(dev, "Fail uprepare panel still enabled\n");
++		return -EPERM;
++	}
++
++	/* reset panel */
++	gpiod_set_value(ctx->lcd_pwrn_gpio, 0);
++	usleep_range(5000, 5500);
++	gpiod_set_value(ctx->lcd_pwrp_gpio, 0);
++	usleep_range(5000, 5500);
++	gpiod_set_value(ctx->reset_gpio, 0);
++
++	dev_dbg(ctx->dev, "st7703 unprepared\n");
++	ctx->prepared = false;
++
++	return 0;
++}
++
++static int st7703_dsi_prepare(struct drm_panel *panel)
++{
++	struct st7703 *ctx = panel_to_st7703(panel);
++
++	if (ctx->prepared)
++		return 0;
++
++	gpiod_set_value(ctx->reset_gpio, 1);
++	usleep_range(2000, 2200);
++	gpiod_set_value(ctx->reset_gpio, 0);
++	usleep_range(2000, 2200);
++	gpiod_set_value(ctx->reset_gpio, 1);
++	usleep_range(10000, 10500);
++
++	gpiod_set_value(ctx->lcd_pwrp_gpio, 1);
++	usleep_range(5000, 5500);
++	gpiod_set_value(ctx->lcd_pwrn_gpio, 1);
++	usleep_range(5000, 5500);
++
++	dev_dbg(ctx->dev, "st7703 prepared\n");
++	ctx->prepared = true;
++
++	return 0;
++}
++
++static int st7703_dsi_enable(struct drm_panel *panel)
++{
++	struct st7703 *ctx = panel_to_st7703(panel);
++	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
++	struct device *dev = &dsi->dev;
++	int ret;
++
++
++	if (ctx->enabled)
++		return 0;
++
++	if (!ctx->prepared) {
++		DRM_DEV_ERROR(dev, "Fail panel not prepared\n");
++		return -EPERM;
++	}
++
++	dsi->mode_flags |= MIPI_DSI_MODE_LPM;
++	ret = st7703_dsi_set_sequence(ctx);
++	if (ret < 0) {
++		dev_err(ctx->dev, "%s failed: %d\n", __func__, ret);
++		return -EIO;
++	}
++	/* Set tear ON */
++	ret = mipi_dsi_dcs_set_tear_on(dsi, MIPI_DSI_DCS_TEAR_MODE_VBLANK);
++	if (ret < 0) {
++		DRM_DEV_ERROR(dev, "Fail to set tear on\n");
++		return ret;
++	}
++
++	ret = mipi_dsi_dcs_exit_sleep_mode(dsi);
++	if (ret < 0) {
++		dev_err(ctx->dev, "failed to exit sleep mode: %d\n", ret);
++		return ret;
++	}
++	usleep_range(120000, 125000);
++
++	ret = mipi_dsi_dcs_set_display_on(dsi);
++	if (ret < 0) {
++		dev_err(ctx->dev, "failed to set display on: %d\n", ret);
++		return ret;
++	}
++
++	dev_info(ctx->dev, "st7703 enabled\n");
++
++	if (ctx->te_comp.done)
++		init_completion(&ctx->te_comp);
++	queue_delayed_work(ctx->esdqueue, &ctx->esdwork, ESD_CHECK_PERIOD);
++
++	if (ctx->backlight) {
++		usleep_range(100000, 150000);
++		ctx->backlight->props.state &= ~BL_CORE_FBBLANK;
++		ctx->backlight->props.state &= ~BL_CORE_SUSPENDED;
++		ctx->backlight->props.power = FB_BLANK_UNBLANK;
++		backlight_update_status(ctx->backlight);
++	}
++
++	if (ctx->tsc) {
++		ctx->tsc->power = FB_BLANK_UNBLANK;
++		touchscreen_update_status(ctx->tsc);
++	}
++
++	ctx->enabled = true;
++
++	return 0;
++}
++
++static int st7703_get_modes(struct drm_panel *panel)
++{
++	struct drm_connector *connector = panel->connector;
++	struct st7703 *ctx = panel_to_st7703(panel);
++	struct drm_display_mode *mode;
++	u32 *bus_flags = &connector->display_info.bus_flags;
++	int ret;
++
++	mode = drm_mode_create(connector->dev);
++	if (!mode) {
++		pr_err("Failed to create display mode!\n");
++		return 0;
++	}
++	drm_display_mode_from_videomode(&ctx->vm, mode);
++	mode->width_mm = 65;
++	mode->height_mm = 117;
++	mode->vrefresh = 60;
++	connector->display_info.bpc = 8;
++	connector->display_info.width_mm = mode->width_mm;
++	connector->display_info.height_mm = mode->height_mm;
++	mode->type = DRM_MODE_TYPE_DRIVER | DRM_MODE_TYPE_PREFERRED;
++
++	if (ctx->vm.flags & DISPLAY_FLAGS_DE_HIGH)
++		*bus_flags |= DRM_BUS_FLAG_DE_HIGH;
++	if (ctx->vm.flags & DISPLAY_FLAGS_DE_LOW)
++		*bus_flags |= DRM_BUS_FLAG_DE_LOW;
++	if (ctx->vm.flags & DISPLAY_FLAGS_PIXDATA_NEGEDGE)
++		*bus_flags |= DRM_BUS_FLAG_PIXDATA_NEGEDGE;
++	if (ctx->vm.flags & DISPLAY_FLAGS_PIXDATA_POSEDGE)
++		*bus_flags |= DRM_BUS_FLAG_PIXDATA_POSEDGE;
++
++	ret = drm_display_info_set_bus_formats(&connector->display_info,
++			st7703_bus_formats, ARRAY_SIZE(st7703_bus_formats));
++	if (ret) {
++		drm_mode_destroy(connector->dev, mode);
++		return ret;
++	}
++
++	drm_mode_probed_add(panel->connector, mode);
++	return 1;
++}
++
++static ssize_t pwr_en_show(struct device *dev,
++			   struct device_attribute *attr,
++			   char *buf)
++{
++	struct st7703 *ctx = dev_get_drvdata(dev);
++	int pwrp, pwrn;
++
++	if (!buf)
++		return -EINVAL;
++
++	pwrp = gpiod_get_value(ctx->lcd_pwrp_gpio);
++	if (pwrp < 0)
++		return pwrp;
++
++	pwrn = gpiod_get_value(ctx->lcd_pwrn_gpio);
++	if (pwrn < 0)
++		return pwrn;
++
++	return snprintf(buf, PAGE_SIZE, "%d %d\n", pwrp, pwrn);
++}
++
++static ssize_t pwr_en_store(struct device *dev,
++			    struct device_attribute *attr,
++			    const char *buf,
++			    size_t count)
++{
++	struct st7703 *ctx = dev_get_drvdata(dev);
++	long pwr;
++
++	if (!buf)
++		return -EINVAL;
++
++	if (kstrtol(buf, 0, &pwr))
++		return -EINVAL;
++
++	if (pwr) {
++		gpiod_set_value(ctx->lcd_pwrp_gpio, 1);
++		usleep_range(5000, 5500);
++		gpiod_set_value(ctx->lcd_pwrn_gpio, 1);
++		usleep_range(2000, 2200);
++	} else {
++		gpiod_set_value(ctx->lcd_pwrn_gpio, 0);
++		usleep_range(5000, 5500);
++		gpiod_set_value(ctx->lcd_pwrp_gpio, 0);
++	}
++
++	return count;
++}
++
++static ssize_t panel_enabled_show(struct device *dev,
++			   struct device_attribute *attr,
++			   char *buf)
++{
++	struct st7703 *ctx = dev_get_drvdata(dev);
++
++	if (!buf)
++		return -EINVAL;
++
++	return snprintf(buf, PAGE_SIZE, "%d\n", ctx->enabled);
++}
++
++static ssize_t panel_prepared_show(struct device *dev,
++			   struct device_attribute *attr,
++			   char *buf)
++{
++	struct st7703 *ctx = dev_get_drvdata(dev);
++
++	if (!buf)
++		return -EINVAL;
++
++	return snprintf(buf, PAGE_SIZE, "%d\n", ctx->prepared);
++}
++
++void st7703_inicode_dump(struct st7703 *ctx,
++			u8 cmd, size_t len, char *regname, char *buf)
++{
++	struct mipi_dsi_device *dsi = to_mipi_dsi_device(ctx->dev);
++	int ret;
++	int i;
++	u8 data[128] = {0};
++	char str1[256] = {0};
++	char str2[8] = {0};
++
++	st7703_dsi_set_maximum_return_packet_size(ctx, len);
++	ret = mipi_dsi_dcs_read(dsi, cmd, data, len);
++	if (ret < 0) {
++		dev_err(ctx->dev, "error %d reading dcs seq(%#x)\n", ret, cmd);
++		return;
++	}
++
++	snprintf(str1, strlen(regname) + 13, "%s(%lu bytes)=", regname, len);
++	for (i = 0; i < len; i++) {
++		snprintf(str2, 6, " 0x%02x ", data[i]);
++		strncat(str1, str2, 6);
++	}
++	strncat(buf, str1, strlen(str1));
++	strncat(buf, "\n", 1);
++	dev_dbg(ctx->dev, "%s str1=%s\n", __func__, str1);
++
++}
++
++static ssize_t driver_ic_reg_show(struct device *dev,
++			   struct device_attribute *attr,
++			   char *buf)
++{
++	struct st7703 *ctx = dev_get_drvdata(dev);
++	char *dump_buf;
++	ssize_t len = 0;
++	struct task_struct *th;
++
++	if (!buf)
++		return -EINVAL;
++
++	if (!ctx->enabled) {
++		dev_err(ctx->dev, "%s Panel is not enable!\n", __func__);
++		return snprintf(buf, PAGE_SIZE, "%s Panel is not enable!\n",
++			__func__);
++	}
++
++	dump_buf = kzalloc(PAGE_SIZE, GFP_KERNEL);
++	if (dump_buf == NULL)
++		return -ENOMEM;
++
++	st7703_inicode_dump(ctx, SETMIPI, 27, "SETMIPI", dump_buf);
++	st7703_inicode_dump(ctx, SETPOWER_EXT, 1, "SETPOWER_EXT", dump_buf);
++	st7703_inicode_dump(ctx, SETPCR, 3, "SETPCR", dump_buf);
++	st7703_inicode_dump(ctx, SETRGBIF, 10, "SETRGBIF", dump_buf);
++	st7703_inicode_dump(ctx, SETSCR, 9, "SETSCR", dump_buf);
++	st7703_inicode_dump(ctx, SETVDC, 1, "SETVDC", dump_buf);
++	st7703_inicode_dump(ctx, SETPANEL, 1, "SETPANEL", dump_buf);
++	st7703_inicode_dump(ctx, SETCYC, 1, "SETCYC", dump_buf);
++	st7703_inicode_dump(ctx, SETDISP, 3, "SETDISP", dump_buf);
++	st7703_inicode_dump(ctx, SETEQ, 14, "SETEQ", dump_buf);
++	st7703_inicode_dump(ctx, SETPOWER, 12, "SETPOWER", dump_buf);
++	st7703_inicode_dump(ctx, SETECO, 6, "SETECO", dump_buf);
++	st7703_inicode_dump(ctx, SETBGP, 2, "SETBGP", dump_buf);
++	st7703_inicode_dump(ctx, SETVCOM, 2, "SETVCOM", dump_buf);
++	st7703_inicode_dump(ctx, SETGIP1, 63, "SETGIP1", dump_buf);
++	st7703_inicode_dump(ctx, SETGIP2, 61, "SETGIP2", dump_buf);
++	st7703_inicode_dump(ctx, SETGAMMA, 34, "SETGAMMA", dump_buf);
++	st7703_inicode_dump(ctx, GETID, 3, "GETID", dump_buf);
++
++	len = strlen(dump_buf);
++	dev_dbg(ctx->dev, "%s dump_buf len = %ld\n", __func__, len);
++	memcpy(buf, dump_buf, len);
++	kfree(dump_buf);
++
++	//restore to stabilize panel status
++	th = kthread_run(st7703_panel_restore_thread, ctx,
++		"st7703_panel_restore_thread");
++	if (IS_ERR(th))
++		dev_err(ctx->dev, "driver ic reg show kthread_run err.\n");
++
++	msleep(1000);
++
++	return len;
++
++}
++
++static ssize_t register_touch_store(struct device *dev,
++			    struct device_attribute *attr,
++			    const char *buf,
++			    size_t count)
++{
++	int register_req;
++	struct device_node *touchscreen;
++	struct st7703 *ctx = dev_get_drvdata(dev);
++
++	if (!buf)
++		return -EINVAL;
++
++	if (kstrtoint(buf, 0, &register_req))
++		return -EINVAL;
++
++	touchscreen = of_parse_phandle(dev->of_node, "touchscreen", 0);
++	if (touchscreen) {
++		ctx->tsc = of_find_touchscreen_by_node(touchscreen);
++		of_node_put(touchscreen);
++
++		if (!ctx->tsc)
++			dev_err(ctx->dev,
++				"touch device is none\n");
++		else if ((int)ctx->tsc == -ENODEV)
++			ctx->tsc = NULL;
++	}
++
++	if (ctx->enabled) {
++		if (ctx->tsc) {
++			ctx->tsc->power = FB_BLANK_UNBLANK;
++			touchscreen_update_status(ctx->tsc);
++		}
++	} else {
++		if (ctx->tsc) {
++			ctx->tsc->power = FB_BLANK_POWERDOWN;
++			touchscreen_update_status(ctx->tsc);
++		}
++	}
++
++	return count;
++}
++
++static DEVICE_ATTR(pwr_en, 0600, pwr_en_show, pwr_en_store);
++static DEVICE_ATTR(panel_enabled, 0600, panel_enabled_show, NULL);
++static DEVICE_ATTR(panel_prepared, 0600, panel_prepared_show, NULL);
++static DEVICE_ATTR(driver_ic_reg, 0400, driver_ic_reg_show, NULL);
++static DEVICE_ATTR(register_touch, S_IWUSR, NULL, register_touch_store);
++
++static struct attribute *st7703_attributes[] = {
++	&dev_attr_pwr_en.attr,
++	&dev_attr_panel_enabled.attr,
++	&dev_attr_panel_prepared.attr,
++	&dev_attr_driver_ic_reg.attr,
++	NULL
++};
++
++static struct attribute *st7703_notify_attribute[] = {
++	&dev_attr_register_touch.attr,
++	NULL
++};
++
++static struct attribute_group st7703_attribute_group = {
++	.name = "debug",
++	.attrs = st7703_attributes,
++};
++
++static struct attribute_group st7703_notify_attribute_group = {
++	.name = "notify",
++	.attrs = st7703_notify_attribute,
++};
++
++static const struct drm_panel_funcs st7703_dsi_drm_funcs = {
++	.disable = st7703_dsi_disable,
++	.unprepare = st7703_dsi_unprepare,
++	.prepare = st7703_dsi_prepare,
++	.enable = st7703_dsi_enable,
++	.get_modes = st7703_get_modes,
++};
++
++/*
++ * The clock might 71Mhz(60Hz refresh rate)
++ */
++static const struct display_timing st7703_default_timing = {
++	.pixelclock = { 81000000, 81000000, 81000000 },
++	.hactive = { 720, 720, 720 },
++	.hfront_porch = { 30, 30, 30 },
++	.hsync_len = { 255, 255, 255 },
++	.hback_porch = { 30, 30, 30 },
++	.vactive = { 1280, 1280, 1280 },
++	.vfront_porch = { 11, 11, 11 },
++	.vsync_len = { 3, 3, 3 },
++	.vback_porch = { 7, 7, 7 },
++};
++
++static const struct of_device_id st7703_dsi_of_match[] = {
++	{
++		.compatible = "sitronix,st7703",
++	}, {
++		/* sentinel */
++	},
++};
++MODULE_DEVICE_TABLE(of, st7703_dsi_of_match);
++
++static int st7703_dsi_probe(struct mipi_dsi_device *dsi)
++{
++	struct device *dev = &dsi->dev;
++	const struct of_device_id *of_id =
++			of_match_device(st7703_dsi_of_match, dev);
++	struct st7703 *ctx;
++	int hsync_period, vsync_period;
++	int ret;
++	struct device_node *backlight;
++
++	ctx = devm_kzalloc(dev, sizeof(*ctx), GFP_KERNEL);
++	if (!ctx)
++		return -ENOMEM;
++
++	ctx->dev = dev;
++
++	if (of_id) {
++		ctx->pd = of_id->data;
++	} else {
++		dev_err(dev, "cannot find compatible device\n");
++		return -ENODEV;
++	}
++
++	videomode_from_timing(&st7703_default_timing, &ctx->vm);
++
++	init_completion(&ctx->te_comp);
++
++	ctx->reset_gpio = devm_gpiod_get(dev, "reset", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->reset_gpio)) {
++		dev_err(dev, "cannot get reset-gpios %ld\n",
++			PTR_ERR(ctx->reset_gpio));
++		return PTR_ERR(ctx->reset_gpio);
++	}
++
++	//TODO
++	ctx->lcd_pwrp_gpio = devm_gpiod_get(dev, "pwrp", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->lcd_pwrp_gpio)) {
++		dev_err(dev, "cannot get pwrp-gpios %ld\n",
++			PTR_ERR(ctx->lcd_pwrp_gpio));
++		return PTR_ERR(ctx->lcd_pwrp_gpio);
++	}
++	ctx->lcd_pwrn_gpio = devm_gpiod_get(dev, "pwrn", GPIOD_OUT_LOW);
++	if (IS_ERR(ctx->lcd_pwrn_gpio)) {
++		dev_err(dev, "cannot get pwrn-gpios %ld\n",
++			PTR_ERR(ctx->lcd_pwrn_gpio));
++		return PTR_ERR(ctx->lcd_pwrn_gpio);
++	}
++
++	backlight = of_parse_phandle(dev->of_node, "backlight", 0);
++	if (backlight) {
++		ctx->backlight = of_find_backlight_by_node(backlight);
++		of_node_put(backlight);
++
++		if (!ctx->backlight) {
++			dev_err(ctx->dev, "cannot find backlight device\n");
++			return -EPROBE_DEFER;
++		}
++	}
++
++	ctx->lcd_te_gpio = devm_gpiod_get(dev, "te", GPIOD_IN);
++	if (IS_ERR(ctx->lcd_te_gpio)) {
++		dev_err(dev, "cannot get te-gpios %ld\n",
++			PTR_ERR(ctx->lcd_te_gpio));
++		return PTR_ERR(ctx->lcd_te_gpio);
++	}
++
++	ctx->te_irq = gpiod_to_irq(ctx->lcd_te_gpio);
++
++	ret = request_irq(ctx->te_irq, st7703_te_isr,
++		IRQF_TRIGGER_RISING, "lcd te", ctx);
++	if (ret) {
++		dev_err(dev, "failed to request irq\n");
++		return ret;
++	}
++	disable_irq(ctx->te_irq);
++
++	mipi_dsi_set_drvdata(dsi, ctx);
++
++	dsi->format = MIPI_DSI_FMT_RGB888;
++	dsi->lanes = 4;
++
++	dsi->mode_flags = MIPI_DSI_MODE_VIDEO_HSE |
++			  MIPI_DSI_MODE_VIDEO |
++			  MIPI_DSI_CLOCK_NON_CONTINUOUS |
++			  MIPI_DSI_MODE_VIDEO_SYNC_PULSE |
++			  MIPI_DSI_MODE_EOT_PACKET;
++
++	drm_panel_init(&ctx->panel);
++	ctx->panel.dev = dev;
++	ctx->panel.funcs = &st7703_dsi_drm_funcs;
++
++	ret = drm_panel_add(&ctx->panel);
++	if (ret < 0)
++		goto free_backlight;
++
++	ret = mipi_dsi_attach(dsi);
++	if (ret < 0)
++		drm_panel_remove(&ctx->panel);
++
++	ret = sysfs_create_group(&dev->kobj, &st7703_attribute_group);
++	if (ret < 0)
++		DRM_DEV_ERROR(dev, "Fail to create sysfs for debug\n");
++
++	ret = sysfs_create_group(&dev->kobj, &st7703_notify_attribute_group);
++	if (ret < 0)
++		DRM_DEV_ERROR(dev, "Fail to create sysfs for notify\n");
++
++	hsync_period = ctx->vm.hactive + ctx->vm.hfront_porch
++		+ ctx->vm.hback_porch + ctx->vm.hsync_len;
++	vsync_period = ctx->vm.vactive + ctx->vm.vfront_porch
++		+ ctx->vm.vback_porch + ctx->vm.vsync_len;
++	ctx->fps = ctx->vm.pixelclock / (hsync_period * vsync_period);
++
++	ctx->esdqueue = create_workqueue("lcd esd work");
++	INIT_DELAYED_WORK(&ctx->esdwork, st7703_esd_work);
++
++	dev_info(ctx->dev, "st7703 probed\n");
++	return ret;
++
++free_backlight:
++	if (ctx->backlight)
++		put_device(&ctx->backlight->dev);
++
++	return ret;
++}
++
++static int st7703_dsi_remove(struct mipi_dsi_device *dsi)
++{
++	struct st7703 *ctx = mipi_dsi_get_drvdata(dsi);
++	struct device *dev = &dsi->dev;
++	int ret;
++
++	sysfs_remove_group(&dev->kobj, &st7703_notify_attribute_group);
++
++	sysfs_remove_group(&dev->kobj, &st7703_attribute_group);
++
++	ret = mipi_dsi_detach(dsi);
++	if (ret)
++		DRM_DEV_ERROR(dev, "Fail to detach from host\n");
++	drm_panel_detach(&ctx->panel);
++
++	if (ctx->panel.dev)
++		drm_panel_remove(&ctx->panel);
++
++	if (ctx->backlight)
++		put_device(&ctx->backlight->dev);
++
++	if (ctx->tsc)
++		put_device(&ctx->tsc->dev);
++
++	return 0;
++}
++
++static void st7703_dsi_shutdown(struct mipi_dsi_device *dsi)
++{
++	struct st7703 *ctx = mipi_dsi_get_drvdata(dsi);
++	struct device *dev = &dsi->dev;
++
++	st7703_dsi_disable(&ctx->panel);
++	st7703_dsi_unprepare(&ctx->panel);
++
++	dev_dbg(dev, "st7703 shutdown\n");
++}
++
++
++static struct mipi_dsi_driver st7703_dsi_driver = {
++	.probe = st7703_dsi_probe,
++	.remove = st7703_dsi_remove,
++	.shutdown = st7703_dsi_shutdown,
++	.driver = {
++		.name = "panel-st7703-dsi",
++		.of_match_table = st7703_dsi_of_match,
++	},
++};
++module_mipi_dsi_driver(st7703_dsi_driver);
++
++MODULE_DESCRIPTION("Sitronix st7703 panel driver");
++MODULE_LICENSE("GPL v2");
+diff -Nru a/drivers/misc/Makefile b/drivers/misc/Makefile
+--- a/drivers/misc/Makefile	2026-12-01 14:44:45.128339917 +0000
++++ b/drivers/misc/Makefile	2026-12-01 14:44:45.129583625 +0000
+@@ -62,3 +62,4 @@
+ obj-$(CONFIG_UID_SYS_STATS)	+= uid_sys_stats.o
+ obj-$(CONFIG_REGMON_DEBUG)	+= regmon.o
+ obj-$(CONFIG_HISI_HIKEY_USB)	+= hisi_hikey_usb.o
++obj-y += hold_switch_icx.o
+diff -Nru a/drivers/misc/hold_switch_icx.c b/drivers/misc/hold_switch_icx.c
+--- a/drivers/misc/hold_switch_icx.c	1970-01-01 00:00:00.000000000 +0000
++++ b/drivers/misc/hold_switch_icx.c	2026-12-01 14:44:45.123145273 +0000
+@@ -0,0 +1,252 @@
++// SPDX-License-Identifier: GPL-2.0
++/*
++ * Driver for hold switch
++ * Copyright 2018 Sony Video & Sound Products Corporation
++ * Copyright 2019 Sony Home Entertainment & Sound Products Inc.
++ */
++
++#include <linux/device.h>
++#include <linux/gpio.h>
++#include <linux/gpio/consumer.h>
++#include <linux/interrupt.h>
++#include <linux/irq.h>
++#include <linux/module.h>
++#include <linux/of_gpio.h>
++#include <linux/platform_device.h>
++#include <linux/timer.h>
++#include <linux/workqueue.h>
++
++struct hold_switch_data {
++	struct device *dev;
++	struct gpio_desc *gpiod;
++	struct delayed_work work;
++	int sw_debounce;
++	int state;
++	int irq;
++};
++
++static ssize_t state_show(struct device *dev, struct device_attribute *attr,
++								  char *buf)
++{
++	struct hold_switch_data *ddata = (struct hold_switch_data *)
++					 dev_get_drvdata(dev);
++
++	return snprintf(buf, PAGE_SIZE, "%d\n", ddata->state);
++}
++
++static DEVICE_ATTR(state, 0444, state_show, NULL);
++
++static void hold_switch_report(struct hold_switch_data *ddata)
++{
++	char *envp[2];
++	char *state_buf;
++	char event_buf[120];
++	int length;
++	int env_offset = 0;
++
++	state_buf = (char *)get_zeroed_page(GFP_KERNEL);
++
++	dev_dbg(ddata->dev, "%s: report state = %d\n", __func__, ddata->state);
++
++	if (state_buf) {
++		length = state_show(ddata->dev, NULL, state_buf);
++		if (length > 0) {
++			if (state_buf[length - 1] == '\n')
++				state_buf[length - 1] = 0;
++			snprintf(event_buf, sizeof(event_buf),
++				 "HOLD_STATE=%s", state_buf);
++			envp[env_offset++] = event_buf;
++		}
++	}
++
++	envp[env_offset] = NULL;
++
++	kobject_uevent_env(&ddata->dev->kobj, KOBJ_CHANGE, envp);
++	dev_info(ddata->dev, "Report hold state %d\n", ddata->state);
++
++	free_page((unsigned long)state_buf);
++}
++
++static void hold_switch_work_func(struct work_struct *work)
++{
++	struct hold_switch_data *ddata =
++		container_of(work, struct hold_switch_data, work.work);
++	int cur_state;
++
++	dev_dbg(ddata->dev, "%s\n", __func__);
++
++	cur_state = gpiod_get_value_cansleep(ddata->gpiod);
++	if (cur_state < 0) {
++		dev_err(ddata->dev, "%s: failed to get gpio value\n", __func__);
++		return;
++	}
++
++	if (ddata->state != cur_state) {
++		ddata->state = cur_state;
++		hold_switch_report(ddata);
++	}
++
++	pm_wakeup_event(ddata->dev, 5000);
++}
++
++static irqreturn_t hold_switch_irq_handler(int irq, void *dev_id)
++{
++	struct hold_switch_data *ddata = dev_id;
++
++	dev_dbg(ddata->dev, "%s\n", __func__);
++
++	pm_stay_awake(ddata->dev);
++	mod_delayed_work(system_wq, &ddata->work,
++			 msecs_to_jiffies(ddata->sw_debounce));
++
++	return IRQ_HANDLED;
++}
++
++static void hold_switch_cancel(void *data)
++{
++	struct hold_switch_data *ddata = data;
++
++	dev_dbg(ddata->dev, "%s\n", __func__);
++
++	cancel_delayed_work_sync(&ddata->work);
++}
++
++static int hold_switch_probe(struct platform_device *pdev)
++{
++	int ret = 0;
++	struct device *dev = &pdev->dev;
++	struct hold_switch_data *ddata;
++	struct device_node *node = dev->of_node;
++	int debounce_interval;
++	int irq;
++	unsigned long irqflags;
++
++	ddata = devm_kzalloc(dev, sizeof(*ddata), GFP_KERNEL);
++	if (!ddata) {
++		ret = -ENOMEM;
++		goto out;
++	}
++
++	ddata->gpiod = devm_gpiod_get(dev, "hold", GPIOD_IN);
++
++	if (of_property_read_u32(node, "debounce-interval",
++				 &debounce_interval))
++		debounce_interval = 10;
++
++	ret = gpiod_set_debounce(ddata->gpiod,
++				 debounce_interval * USEC_PER_MSEC);
++	if (ret < 0) {
++		dev_info(dev, "%s: set sw_debounce %dms\n",
++			 __func__, debounce_interval);
++		ddata->sw_debounce = debounce_interval;
++	}
++
++	irq = gpiod_to_irq(ddata->gpiod);
++	if (irq < 0) {
++		ret = irq;
++		dev_err(dev, "%s: failed to get irq num of gpio\n", __func__);
++		goto out;
++	}
++
++	INIT_DELAYED_WORK(&ddata->work, hold_switch_work_func);
++
++	irqflags = IRQF_TRIGGER_RISING | IRQF_TRIGGER_FALLING;
++
++	ret = devm_request_any_context_irq(dev, irq, hold_switch_irq_handler,
++					   irqflags, pdev->name, ddata);
++	if (ret < 0) {
++		dev_err(dev, "%s: failed to request irq\n", __func__);
++		goto out;
++	}
++
++	ddata->dev = dev;
++	dev_set_drvdata(dev, ddata);
++	ddata->irq = irq;
++
++	ret = devm_add_action(dev, hold_switch_cancel, ddata);
++	if (ret) {
++		dev_err(dev, "%s: failed to register cancel action: %d\n",
++			__func__, ret);
++		goto out;
++	}
++
++	ret = device_create_file(ddata->dev, &dev_attr_state);
++	if (ret < 0)
++		dev_err(dev, "%s: failed to create attr\n", __func__);
++
++	device_init_wakeup(ddata->dev, 1);
++
++	/* Check init state. */
++	schedule_delayed_work(&ddata->work, 0);
++
++	return 0;
++out:
++	return ret;
++}
++
++static int hold_switch_remove(struct platform_device *pdev)
++{
++	struct device *dev = &pdev->dev;
++	struct hold_switch_data *ddata = (struct hold_switch_data *)
++					 dev_get_drvdata(dev);
++
++	device_init_wakeup(ddata->dev, 0);
++	device_remove_file(ddata->dev, &dev_attr_state);
++	return 0;
++}
++
++static int hold_switch_suspend(struct device *dev)
++{
++	struct hold_switch_data *ddata = (struct hold_switch_data *)
++					 dev_get_drvdata(dev);
++
++	enable_irq_wake(ddata->irq);
++
++	return 0;
++}
++
++static int hold_switch_resume(struct device *dev)
++{
++	struct hold_switch_data *ddata = (struct hold_switch_data *)
++					 dev_get_drvdata(dev);
++
++	disable_irq_wake(ddata->irq);
++
++	return 0;
++}
++
++static SIMPLE_DEV_PM_OPS(hold_switch_pm_ops, hold_switch_suspend,
++			 hold_switch_resume);
++
++static const struct of_device_id hold_switch_of_match[] = {
++	{ .compatible = "sony,hold_switch", },
++	{ }
++};
++MODULE_DEVICE_TABLE(of, hold_switch_of_match);
++
++static struct platform_driver hold_switch_driver = {
++	.probe = hold_switch_probe,
++	.remove = hold_switch_remove,
++	.driver = {
++		.name = "hold_switch",
++		.pm = &hold_switch_pm_ops,
++		.of_match_table = hold_switch_of_match,
++	},
++};
++
++static int __init hold_switch_init(void)
++{
++	return platform_driver_register(&hold_switch_driver);
++}
++
++static void __exit hold_switch_exit(void)
++{
++	platform_driver_unregister(&hold_switch_driver);
++}
++
++module_init(hold_switch_init);
++module_exit(hold_switch_exit);
++
++MODULE_AUTHOR("Sony Corporation");
++MODULE_DESCRIPTION("Hold Switch driver");
++MODULE_LICENSE("GPL");
+diff -Nru a/drivers/video/backlight/Makefile b/drivers/video/backlight/Makefile
+--- a/drivers/video/backlight/Makefile	2026-12-01 14:44:45.149842693 +0000
++++ b/drivers/video/backlight/Makefile	2026-12-01 14:44:45.150999946 +0000
+@@ -57,3 +57,4 @@
+ obj-$(CONFIG_BACKLIGHT_WM831X)		+= wm831x_bl.o
+ obj-$(CONFIG_BACKLIGHT_ARCXCNN) 	+= arcxcnn_bl.o
+ obj-$(CONFIG_BACKLIGHT_RAVE_SP)		+= rave-sp-backlight.o
++obj-y += lm3630a_bl_icx.o pwm_bl_icx.o
+diff -Nru a/drivers/video/backlight/lm3630a_bl_icx.c b/drivers/video/backlight/lm3630a_bl_icx.c
+--- a/drivers/video/backlight/lm3630a_bl_icx.c	1970-01-01 00:00:00.000000000 +0000
++++ b/drivers/video/backlight/lm3630a_bl_icx.c	2026-12-01 14:44:45.134692388 +0000
+@@ -0,0 +1,744 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++* Simple driver for Texas Instruments LM3630A Backlight driver chip
++* Copyright (C) 2012 Texas Instruments
++* Copyright 2020,2021 Sony Home Entertainment & Sound Products Inc.
++* Copyright 2021 Sony Corporation
++*/
++#include <linux/module.h>
++#include <linux/slab.h>
++#include <linux/i2c.h>
++#include <linux/backlight.h>
++#include <linux/err.h>
++#include <linux/delay.h>
++#include <linux/uaccess.h>
++#include <linux/interrupt.h>
++#include <linux/regmap.h>
++#include <linux/pwm.h>
++#include <linux/gpio.h>
++#include "lm3630a_bl_icx.h"
++
++#define REG_CTRL	0x00
++#define REG_BOOST	0x02
++#define REG_CONFIG	0x01
++#define REG_BRT_A	0x03
++#define REG_BRT_B	0x04
++#define REG_I_A		0x05
++#define REG_I_B		0x06
++#define REG_INT_STATUS	0x09
++#define REG_INT_EN	0x0A
++#define REG_FAULT	0x0B
++#define REG_PWM_OUTLOW	0x12
++#define REG_PWM_OUTHIGH	0x13
++#define REG_FILTER_STRENGTH	0x50
++#define REG_MAX		0x50
++
++#define INT_DEBOUNCE_MSEC	10
++
++#define LM3630A_BANK_0		0
++#define LM3630A_BANK_1		1
++
++#define LM3630A_NUM_SINKS	2
++#define LM3630A_SINK_0		0
++#define LM3630A_SINK_1		1
++
++struct lm3630a_chip {
++	struct device *dev;
++	struct delayed_work work;
++
++	int irq;
++	struct workqueue_struct *irqthread;
++	struct lm3630a_platform_data *pdata;
++	struct backlight_device *bleda;
++	struct backlight_device *bledb;
++	struct regmap *regmap;
++	struct pwm_device *pwmd;
++	struct gpio_desc *bl_en_gpio;
++	int bl_en;
++	int pre_brt;
++};
++
++/* i2c access */
++static int lm3630a_read(struct lm3630a_chip *pchip, unsigned int reg)
++{
++	int rval;
++	unsigned int reg_val;
++
++	rval = regmap_read(pchip->regmap, reg, &reg_val);
++	if (rval < 0)
++		return rval;
++	return reg_val & 0xFF;
++}
++
++static int lm3630a_write(struct lm3630a_chip *pchip,
++			 unsigned int reg, unsigned int data)
++{
++	return regmap_write(pchip->regmap, reg, data);
++}
++
++static int lm3630a_update(struct lm3630a_chip *pchip,
++			  unsigned int reg, unsigned int mask,
++			  unsigned int data)
++{
++	return regmap_update_bits(pchip->regmap, reg, mask, data);
++}
++
++/* initialize chip */
++static int lm3630a_chip_init(struct lm3630a_chip *pchip)
++{
++	int rval;
++	struct lm3630a_platform_data *pdata = pchip->pdata;
++
++	usleep_range(20000, 22000);
++	/* set Filter Strength Register */
++	rval = lm3630a_write(pchip, REG_FILTER_STRENGTH, 0x03);
++	/* set Cofig. register */
++	rval |= lm3630a_update(pchip, REG_CONFIG, 0x07, pdata->pwm_ctrl);
++	/* set boost control */
++	rval |= lm3630a_write(pchip, REG_BOOST, 0x20);
++	/* set current A */
++	rval |= lm3630a_update(pchip, REG_I_A, 0x1F, 0x15);
++
++	/* disable sleep */
++	rval |= lm3630a_update(pchip, REG_CTRL, 0x80, 0x00);
++	/* set control */
++	rval |= lm3630a_update(pchip, REG_CTRL, 0x14, pdata->leda_ctrl);
++	rval |= lm3630a_update(pchip, REG_CTRL, 0x0B, pdata->ledb_ctrl);
++	usleep_range(20000, 22000);
++	/* set brightness A and B */
++	if ((pdata->pwm_ctrl & LM3630A_PWM_BANK_A) != 0)
++		rval |= lm3630a_write(pchip, REG_BRT_A, LM3630A_MAX_BRIGHTNESS);
++	else
++		rval |= lm3630a_write(pchip, REG_BRT_A, pdata->leda_init_brt);
++	rval |= lm3630a_write(pchip, REG_BRT_B, pdata->ledb_init_brt);
++
++	if (rval < 0)
++		dev_err(pchip->dev, "i2c failed to access register\n");
++	return rval;
++}
++
++static void lm3630a_reg_dump(struct lm3630a_chip *pchip)
++{
++	int rval;
++
++	dev_dbg(pchip->dev, "====== Dump log ======\n");
++	rval = lm3630a_read(pchip, REG_CTRL);
++	dev_dbg(pchip->dev, "REG_CTRL        : 0x%02X\n", rval);
++
++	rval = lm3630a_read(pchip, REG_CONFIG);
++	dev_dbg(pchip->dev, "REG_CONFIG      : 0x%02X\n", rval);
++
++	rval = lm3630a_read(pchip, REG_BOOST);
++	dev_dbg(pchip->dev, "REG_BOOST       : 0x%02X\n", rval);
++
++	rval = lm3630a_read(pchip, REG_BRT_A);
++	dev_dbg(pchip->dev, "REG_BRT_A       : 0x%02X\n", rval);
++
++	rval = lm3630a_read(pchip, REG_BRT_B);
++	dev_dbg(pchip->dev, "REG_BRT_B       : 0x%02X\n", rval);
++
++	rval = lm3630a_read(pchip, REG_I_A);
++	dev_dbg(pchip->dev, "REG_I_A         : 0x%02X\n", rval);
++
++	rval = lm3630a_read(pchip, REG_I_B);
++	dev_dbg(pchip->dev, "REG_I_B         : 0x%02X\n", rval);
++
++	rval = lm3630a_read(pchip, REG_FILTER_STRENGTH);
++	dev_dbg(pchip->dev, "FILTER_STRENGTH : 0x%02X\n", rval);
++	dev_dbg(pchip->dev, "======================\n");
++}
++
++/* interrupt handling */
++static void lm3630a_delayed_func(struct work_struct *work)
++{
++	int rval;
++	struct lm3630a_chip *pchip;
++
++	pchip = container_of(work, struct lm3630a_chip, work.work);
++
++	rval = lm3630a_read(pchip, REG_INT_STATUS);
++	if (rval < 0) {
++		dev_err(pchip->dev,
++			"i2c failed to access REG_INT_STATUS Register\n");
++		return;
++	}
++
++	dev_info(pchip->dev, "REG_INT_STATUS Register is 0x%x\n", rval);
++}
++
++static irqreturn_t lm3630a_isr_func(int irq, void *chip)
++{
++	int rval;
++	struct lm3630a_chip *pchip = chip;
++	unsigned long delay = msecs_to_jiffies(INT_DEBOUNCE_MSEC);
++
++	queue_delayed_work(pchip->irqthread, &pchip->work, delay);
++
++	rval = lm3630a_update(pchip, REG_CTRL, 0x80, 0x00);
++	if (rval < 0) {
++		dev_err(pchip->dev, "i2c failed to access register\n");
++		return IRQ_NONE;
++	}
++	return IRQ_HANDLED;
++}
++
++static int lm3630a_intr_config(struct lm3630a_chip *pchip)
++{
++	int rval;
++
++	rval = lm3630a_write(pchip, REG_INT_EN, 0x87);
++	if (rval < 0)
++		return rval;
++
++	INIT_DELAYED_WORK(&pchip->work, lm3630a_delayed_func);
++	pchip->irqthread = create_singlethread_workqueue("lm3630a-irqthd");
++	if (!pchip->irqthread) {
++		dev_err(pchip->dev, "create irq thread fail\n");
++		return -ENOMEM;
++	}
++	if (request_threaded_irq
++	    (pchip->irq, NULL, lm3630a_isr_func,
++	     IRQF_TRIGGER_FALLING | IRQF_ONESHOT, "lm3630a_irq", pchip)) {
++		dev_err(pchip->dev, "request threaded irq fail\n");
++		destroy_workqueue(pchip->irqthread);
++		return -ENOMEM;
++	}
++	return rval;
++}
++
++static void lm3630a_pwm_ctrl(struct lm3630a_chip *pchip, int br, int br_max)
++{
++	unsigned int period = pwm_get_period(pchip->pwmd);
++	unsigned int duty;
++
++	if (br < pchip->pdata->led_min_brt)
++		br = pchip->pdata->led_min_brt;
++
++	duty = br * period / br_max;
++	pwm_config(pchip->pwmd, duty, period);
++	if (duty)
++		pwm_enable(pchip->pwmd);
++	else
++		pwm_disable(pchip->pwmd);
++}
++
++static void lm3630a_power_on(struct backlight_device *bl)
++{
++	struct lm3630a_chip *pchip = bl_get_data(bl);
++	int ret;
++
++	if (pchip != NULL) {
++		/* set BL_EN to High */
++		gpiod_set_value(pchip->bl_en_gpio, 1);
++		pchip->bl_en = 1;
++		/* chip initialize */
++		ret = lm3630a_chip_init(pchip);
++		if (ret < 0)
++			dev_err(pchip->dev,
++				"fail : init chip. rval = %d\n", ret);
++		lm3630a_reg_dump(pchip);
++	}
++}
++
++static void lm3630a_power_off(struct backlight_device *bl)
++{
++	struct lm3630a_chip *pchip = bl_get_data(bl);
++
++	if ((pchip != NULL) && pchip->bl_en) {
++		/* set BL_EN to Low */
++		gpiod_set_value(pchip->bl_en_gpio, 0);
++		pchip->bl_en = 0;
++	}
++}
++
++/* update and get brightness */
++static int lm3630a_bank_a_update_status(struct backlight_device *bl)
++{
++	int ret;
++	struct lm3630a_chip *pchip = bl_get_data(bl);
++	enum lm3630a_pwm_ctrl pwm_ctrl = pchip->pdata->pwm_ctrl;
++	int brightness = bl->props.brightness;
++
++	if ((bl->props.power != FB_BLANK_UNBLANK) ||
++		(bl->props.state & BL_CORE_FBBLANK) ||
++		(bl->props.state & BL_CORE_SUSPENDED)) {
++		lm3630a_power_off(bl);
++		return 0;
++	} else if (!pchip->bl_en) {
++		lm3630a_power_on(bl);
++		brightness = pchip->pre_brt;
++	}
++
++	if (brightness > 0) {
++		/* pwm control */
++		if ((pwm_ctrl & LM3630A_PWM_BANK_A) != 0) {
++			lm3630a_pwm_ctrl(pchip, brightness,
++					 bl->props.max_brightness);
++			pchip->pre_brt = brightness;
++			return 0;
++		}
++	} else {
++		lm3630a_power_off(bl);
++		return 0;
++	}
++
++	/* disable sleep */
++	ret = lm3630a_update(pchip, REG_CTRL, 0x80, 0x00);
++	if (ret < 0)
++		goto out_i2c_err;
++	usleep_range(1000, 2000);
++	/* minimum brightness is 0x04 */
++	ret = lm3630a_write(pchip, REG_BRT_A, brightness);
++	pchip->pre_brt = brightness;
++	if (brightness < 0x4)
++		ret |= lm3630a_update(pchip, REG_CTRL, LM3630A_LEDA_ENABLE, 0);
++	else
++		ret |= lm3630a_update(pchip, REG_CTRL,
++				      LM3630A_LEDA_ENABLE, LM3630A_LEDA_ENABLE);
++	if (ret < 0)
++		goto out_i2c_err;
++	lm3630a_reg_dump(pchip);
++	return 0;
++
++out_i2c_err:
++	dev_err(pchip->dev, "i2c failed to access (%pe)\n", ERR_PTR(ret));
++	return ret;
++}
++
++static int lm3630a_bank_a_get_brightness(struct backlight_device *bl)
++{
++	int brightness, rval;
++	struct lm3630a_chip *pchip = bl_get_data(bl);
++	enum lm3630a_pwm_ctrl pwm_ctrl = pchip->pdata->pwm_ctrl;
++
++	if ((pwm_ctrl & LM3630A_PWM_BANK_A) != 0) {
++		rval = lm3630a_read(pchip, REG_PWM_OUTHIGH);
++		if (rval < 0)
++			goto out_i2c_err;
++		brightness = (rval & 0x01) << 8;
++		rval = lm3630a_read(pchip, REG_PWM_OUTLOW);
++		if (rval < 0)
++			goto out_i2c_err;
++		brightness |= rval;
++		goto out;
++	}
++
++	/* disable sleep */
++	rval = lm3630a_update(pchip, REG_CTRL, 0x80, 0x00);
++	if (rval < 0)
++		goto out_i2c_err;
++	usleep_range(1000, 2000);
++	rval = lm3630a_read(pchip, REG_BRT_A);
++	if (rval < 0)
++		goto out_i2c_err;
++	brightness = rval;
++
++out:
++	bl->props.brightness = brightness;
++	return bl->props.brightness;
++out_i2c_err:
++	dev_err(pchip->dev, "i2c failed to access register\n");
++	return 0;
++}
++
++static const struct backlight_ops lm3630a_bank_a_ops = {
++	.options = BL_CORE_SUSPENDRESUME,
++	.update_status = lm3630a_bank_a_update_status,
++	.get_brightness = lm3630a_bank_a_get_brightness,
++};
++
++/* update and get brightness */
++static int lm3630a_bank_b_update_status(struct backlight_device *bl)
++{
++	int ret;
++	struct lm3630a_chip *pchip = bl_get_data(bl);
++	enum lm3630a_pwm_ctrl pwm_ctrl = pchip->pdata->pwm_ctrl;
++
++	/* pwm control */
++	if ((pwm_ctrl & LM3630A_PWM_BANK_B) != 0) {
++		lm3630a_pwm_ctrl(pchip, bl->props.brightness,
++				 bl->props.max_brightness);
++		return 0;
++	}
++
++	/* disable sleep */
++	ret = lm3630a_update(pchip, REG_CTRL, 0x80, 0x00);
++	if (ret < 0)
++		goto out_i2c_err;
++	usleep_range(1000, 2000);
++	/* minimum brightness is 0x04 */
++	ret = lm3630a_write(pchip, REG_BRT_B, bl->props.brightness);
++	if (bl->props.brightness < 0x4)
++		ret |= lm3630a_update(pchip, REG_CTRL, LM3630A_LEDB_ENABLE, 0);
++	else
++		ret |= lm3630a_update(pchip, REG_CTRL,
++				      LM3630A_LEDB_ENABLE, LM3630A_LEDB_ENABLE);
++	if (ret < 0)
++		goto out_i2c_err;
++	lm3630a_reg_dump(pchip);
++	return 0;
++
++out_i2c_err:
++	dev_err(pchip->dev, "i2c failed to access (%pe)\n", ERR_PTR(ret));
++	return ret;
++}
++
++static int lm3630a_bank_b_get_brightness(struct backlight_device *bl)
++{
++	int brightness, rval;
++	struct lm3630a_chip *pchip = bl_get_data(bl);
++	enum lm3630a_pwm_ctrl pwm_ctrl = pchip->pdata->pwm_ctrl;
++
++	if ((pwm_ctrl & LM3630A_PWM_BANK_B) != 0) {
++		rval = lm3630a_read(pchip, REG_PWM_OUTHIGH);
++		if (rval < 0)
++			goto out_i2c_err;
++		brightness = (rval & 0x01) << 8;
++		rval = lm3630a_read(pchip, REG_PWM_OUTLOW);
++		if (rval < 0)
++			goto out_i2c_err;
++		brightness |= rval;
++		goto out;
++	}
++
++	/* disable sleep */
++	rval = lm3630a_update(pchip, REG_CTRL, 0x80, 0x00);
++	if (rval < 0)
++		goto out_i2c_err;
++	usleep_range(1000, 2000);
++	rval = lm3630a_read(pchip, REG_BRT_B);
++	if (rval < 0)
++		goto out_i2c_err;
++	brightness = rval;
++
++out:
++	bl->props.brightness = brightness;
++	return bl->props.brightness;
++out_i2c_err:
++	dev_err(pchip->dev, "i2c failed to access register\n");
++	return 0;
++}
++
++static const struct backlight_ops lm3630a_bank_b_ops = {
++	.options = BL_CORE_SUSPENDRESUME,
++	.update_status = lm3630a_bank_b_update_status,
++	.get_brightness = lm3630a_bank_b_get_brightness,
++};
++
++static int lm3630a_backlight_register(struct lm3630a_chip *pchip)
++{
++	struct lm3630a_platform_data *pdata = pchip->pdata;
++	struct backlight_properties props;
++	const char *label;
++
++	props.type = BACKLIGHT_RAW;
++	if (pdata->leda_ctrl != LM3630A_LEDA_DISABLE) {
++		props.brightness = pdata->leda_init_brt;
++		props.max_brightness = pdata->leda_max_brt;
++		label = pdata->leda_label ? pdata->leda_label : "lm3630a_leda";
++		pchip->bleda =
++		    devm_backlight_device_register(pchip->dev, label,
++						   pchip->dev, pchip,
++						   &lm3630a_bank_a_ops, &props);
++		if (IS_ERR(pchip->bleda))
++			return PTR_ERR(pchip->bleda);
++	}
++
++	if ((pdata->ledb_ctrl != LM3630A_LEDB_DISABLE) &&
++	    (pdata->ledb_ctrl != LM3630A_LEDB_ON_A)) {
++		props.brightness = pdata->ledb_init_brt;
++		props.max_brightness = pdata->ledb_max_brt;
++		label = pdata->ledb_label ? pdata->ledb_label : "lm3630a_ledb";
++		pchip->bledb =
++		    devm_backlight_device_register(pchip->dev, label,
++						   pchip->dev, pchip,
++						   &lm3630a_bank_b_ops, &props);
++		if (IS_ERR(pchip->bledb))
++			return PTR_ERR(pchip->bledb);
++	}
++	return 0;
++}
++
++static const struct regmap_config lm3630a_regmap = {
++	.reg_bits = 8,
++	.val_bits = 8,
++	.max_register = REG_MAX,
++};
++
++static int lm3630a_parse_led_sources(struct fwnode_handle *node,
++				     int default_led_sources)
++{
++	u32 sources[LM3630A_NUM_SINKS];
++	int ret, num_sources, i;
++
++	num_sources = fwnode_property_count_u32(node, "led-sources");
++	if (num_sources < 0)
++		return default_led_sources;
++	else if (num_sources > ARRAY_SIZE(sources))
++		return -EINVAL;
++
++	ret = fwnode_property_read_u32_array(node, "led-sources", sources,
++					     num_sources);
++	if (ret)
++		return ret;
++
++	for (i = 0; i < num_sources; i++) {
++		if (sources[i] < LM3630A_SINK_0 || sources[i] > LM3630A_SINK_1)
++			return -EINVAL;
++
++		ret |= BIT(sources[i]);
++	}
++
++	return ret;
++}
++
++static int lm3630a_parse_bank(struct lm3630a_platform_data *pdata,
++			      struct fwnode_handle *node, int *seen_led_sources)
++{
++	int led_sources, ret;
++	const char *label;
++	u32 bank, val;
++	bool linear;
++
++	ret = fwnode_property_read_u32(node, "reg", &bank);
++	if (ret)
++		return ret;
++
++	if (bank < LM3630A_BANK_0 || bank > LM3630A_BANK_1)
++		return -EINVAL;
++
++	led_sources = lm3630a_parse_led_sources(node, BIT(bank));
++	if (led_sources < 0)
++		return led_sources;
++
++	if (*seen_led_sources & led_sources)
++		return -EINVAL;
++
++	*seen_led_sources |= led_sources;
++
++	linear = fwnode_property_read_bool(node,
++					   "ti,linear-mapping-mode");
++	if (bank) {
++		if (led_sources & BIT(LM3630A_SINK_0) ||
++		    !(led_sources & BIT(LM3630A_SINK_1)))
++			return -EINVAL;
++
++		pdata->ledb_ctrl = linear ?
++			LM3630A_LEDB_ENABLE_LINEAR :
++			LM3630A_LEDB_ENABLE;
++	} else {
++		if (!(led_sources & BIT(LM3630A_SINK_0)))
++			return -EINVAL;
++
++		pdata->leda_ctrl = linear ?
++			LM3630A_LEDA_ENABLE_LINEAR :
++			LM3630A_LEDA_ENABLE;
++
++		if (led_sources & BIT(LM3630A_SINK_1))
++			pdata->ledb_ctrl = LM3630A_LEDB_ON_A;
++	}
++
++	ret = fwnode_property_read_string(node, "label", &label);
++	if (!ret) {
++		if (bank)
++			pdata->ledb_label = label;
++		else
++			pdata->leda_label = label;
++	}
++
++	ret = fwnode_property_read_u32(node, "default-brightness",
++				       &val);
++	if (!ret) {
++		if (bank)
++			pdata->ledb_init_brt = val;
++		else
++			pdata->leda_init_brt = val;
++	}
++
++	ret = fwnode_property_read_u32(node, "max-brightness", &val);
++	if (!ret) {
++		if (bank)
++			pdata->ledb_max_brt = val;
++		else
++			pdata->leda_max_brt = val;
++	}
++
++	ret = fwnode_property_read_u32(node, "min-brightness", &val);
++	if (!ret)
++		if (val >= LM3630A_MIN_BRIGHTNESS)
++			pdata->led_min_brt = val;
++	return 0;
++}
++
++static int lm3630a_parse_node(struct lm3630a_chip *pchip,
++			      struct lm3630a_platform_data *pdata)
++{
++	int ret = -ENODEV, seen_led_sources = 0;
++	struct fwnode_handle *node;
++
++	device_for_each_child_node(pchip->dev, node) {
++		ret = lm3630a_parse_bank(pdata, node, &seen_led_sources);
++		if (ret) {
++			fwnode_handle_put(node);
++			return ret;
++		}
++	}
++
++	return ret;
++}
++
++static int lm3630a_probe(struct i2c_client *client,
++			 const struct i2c_device_id *id)
++{
++	struct lm3630a_platform_data *pdata = dev_get_platdata(&client->dev);
++	struct lm3630a_chip *pchip;
++	int rval;
++
++	if (!i2c_check_functionality(client->adapter, I2C_FUNC_I2C)) {
++		dev_err(&client->dev, "fail : i2c functionality check\n");
++		return -EOPNOTSUPP;
++	}
++
++	pchip = devm_kzalloc(&client->dev, sizeof(struct lm3630a_chip),
++			     GFP_KERNEL);
++	if (!pchip)
++		return -ENOMEM;
++	pchip->dev = &client->dev;
++
++	/* Get BL_EN GPIO */
++	pchip->bl_en_gpio = devm_gpiod_get(pchip->dev, "bl_en", GPIOD_OUT_HIGH);
++	if (IS_ERR(pchip->bl_en_gpio)) {
++		dev_err(&client->dev, "bl_en get failed %ld\n",
++			PTR_ERR(pchip->bl_en_gpio));
++		return PTR_ERR(pchip->bl_en_gpio);
++	}
++
++	/* set BL_EN hight */
++	gpiod_set_value(pchip->bl_en_gpio, 1);
++	pchip->bl_en = 1;
++
++	pchip->regmap = devm_regmap_init_i2c(client, &lm3630a_regmap);
++	if (IS_ERR(pchip->regmap)) {
++		rval = PTR_ERR(pchip->regmap);
++		dev_err(&client->dev, "fail : allocate reg. map: %d\n", rval);
++		return rval;
++	}
++
++	i2c_set_clientdata(client, pchip);
++	if (pdata == NULL) {
++		pdata = devm_kzalloc(pchip->dev,
++				     sizeof(struct lm3630a_platform_data),
++				     GFP_KERNEL);
++		if (pdata == NULL)
++			return -ENOMEM;
++
++		/* default values */
++		pdata->leda_max_brt = LM3630A_MAX_BRIGHTNESS;
++		pdata->ledb_max_brt = LM3630A_MAX_BRIGHTNESS;
++		pdata->leda_init_brt = LM3630A_MAX_BRIGHTNESS;
++		pdata->ledb_init_brt = 0;
++		pdata->pwm_ctrl = LM3630A_PWM_BANK_A;
++		pdata->led_min_brt = LM3630A_MIN_BRIGHTNESS;
++
++		rval = lm3630a_parse_node(pchip, pdata);
++		if (rval) {
++			dev_err(&client->dev, "fail : parse node\n");
++			return rval;
++		}
++	}
++	pchip->pdata = pdata;
++
++	/* chip initialize */
++	rval = lm3630a_chip_init(pchip);
++	if (rval < 0) {
++		dev_err(&client->dev, "fail : init chip\n");
++		return rval;
++	}
++	/* backlight register */
++	rval = lm3630a_backlight_register(pchip);
++	if (rval < 0) {
++		dev_err(&client->dev, "fail : backlight register.\n");
++		return rval;
++	}
++	/* pwm */
++	if (pdata->pwm_ctrl != LM3630A_PWM_DISABLE) {
++		pchip->pwmd = devm_pwm_get(pchip->dev, NULL);
++		if (IS_ERR(pchip->pwmd)) {
++			dev_err(&client->dev, "fail : get pwm device\n");
++			return PTR_ERR(pchip->pwmd);
++		}
++
++		/*
++		 * FIXME: pwm_apply_args() should be removed when switching to
++		 * the atomic PWM API.
++		 */
++		pwm_apply_args(pchip->pwmd);
++
++		/*
++		 * Enable pwm by calling below function.
++		 */
++		lm3630a_pwm_ctrl(pchip, pchip->bleda->props.brightness,
++				 pchip->bleda->props.max_brightness);
++	}
++
++	/* interrupt enable  : irq 0 is not allowed */
++	pchip->irq = client->irq;
++	if (pchip->irq) {
++		rval = lm3630a_intr_config(pchip);
++		if (rval < 0)
++			return rval;
++	}
++	dev_info(&client->dev, "LM3630A backlight register OK.\n");
++	lm3630a_reg_dump(pchip);
++	return 0;
++}
++
++static int lm3630a_remove(struct i2c_client *client)
++{
++	int rval;
++	struct lm3630a_chip *pchip = i2c_get_clientdata(client);
++
++	rval = lm3630a_write(pchip, REG_BRT_A, 0);
++	if (rval < 0)
++		dev_err(pchip->dev, "i2c failed to access register\n");
++
++	rval = lm3630a_write(pchip, REG_BRT_B, 0);
++	if (rval < 0)
++		dev_err(pchip->dev, "i2c failed to access register\n");
++
++	if (pchip->irq) {
++		free_irq(pchip->irq, pchip);
++		flush_workqueue(pchip->irqthread);
++		destroy_workqueue(pchip->irqthread);
++	}
++	return 0;
++}
++
++static const struct i2c_device_id lm3630a_id[] = {
++	{LM3630A_ICX_NAME, 0},
++	{}
++};
++
++static const struct of_device_id lm3630a_match_table[] = {
++	{ .compatible = "ti,lm3630a_icx", },
++	{ },
++};
++
++MODULE_DEVICE_TABLE(i2c, lm3630a_id);
++
++static struct i2c_driver lm3630a_i2c_driver = {
++	.driver = {
++		   .name = LM3630A_ICX_NAME,
++		   .of_match_table = lm3630a_match_table,
++		   },
++	.probe = lm3630a_probe,
++	.remove = lm3630a_remove,
++	.id_table = lm3630a_id,
++};
++
++module_i2c_driver(lm3630a_i2c_driver);
++
++MODULE_DESCRIPTION("Texas Instruments Backlight driver for LM3630A");
++MODULE_AUTHOR("Daniel Jeong <gshark.jeong@gmail.com>");
++MODULE_AUTHOR("LDD MLP <ldd-mlp@list.ti.com>");
++MODULE_LICENSE("GPL v2");
+diff -Nru a/drivers/video/backlight/lm3630a_bl_icx.h b/drivers/video/backlight/lm3630a_bl_icx.h
+--- a/drivers/video/backlight/lm3630a_bl_icx.h	1970-01-01 00:00:00.000000000 +0000
++++ b/drivers/video/backlight/lm3630a_bl_icx.h	2026-12-01 14:44:45.139668479 +0000
+@@ -0,0 +1,69 @@
++/* SPDX-License-Identifier: GPL-2.0-only */
++/*
++* Simple driver for Texas Instruments LM3630A LED Flash driver chip
++* Copyright (C) 2012 Texas Instruments
++* Copyright 2020 Sony Home Entertainment & Sound Products Inc.
++* Copyright 2021 Sony Corporation
++*/
++
++#ifndef __LM3630A_ICX_H
++#define __LM3630A_ICX_H
++
++#define LM3630A_ICX_NAME "lm3630a_bl_icx"
++
++enum lm3630a_pwm_ctrl {
++	LM3630A_PWM_DISABLE = 0x00,
++	LM3630A_PWM_BANK_A,
++	LM3630A_PWM_BANK_B,
++	LM3630A_PWM_BANK_ALL,
++	LM3630A_PWM_BANK_A_ACT_LOW = 0x05,
++	LM3630A_PWM_BANK_B_ACT_LOW,
++	LM3630A_PWM_BANK_ALL_ACT_LOW,
++};
++
++enum lm3630a_leda_ctrl {
++	LM3630A_LEDA_DISABLE = 0x00,
++	LM3630A_LEDA_ENABLE = 0x04,
++	LM3630A_LEDA_ENABLE_LINEAR = 0x14,
++};
++
++enum lm3630a_ledb_ctrl {
++	LM3630A_LEDB_DISABLE = 0x00,
++	LM3630A_LEDB_ON_A = 0x01,
++	LM3630A_LEDB_ENABLE = 0x02,
++	LM3630A_LEDB_ENABLE_LINEAR = 0x0A,
++};
++
++#define LM3630A_MAX_BRIGHTNESS 255
++#define LM3630A_MIN_BRIGHTNESS 4
++/*
++ *@leda_label    : optional led a label.
++ *@leda_init_brt : led a init brightness. 4~255
++ *@leda_max_brt  : led a max brightness.  4~255
++ *@leda_ctrl     : led a disable, enable linear, enable exponential
++ *@ledb_label    : optional led b label.
++ *@ledb_init_brt : led b init brightness. 4~255
++ *@ledb_max_brt  : led b max brightness.  4~255
++ *@ledb_ctrl     : led b disable, enable linear, enable exponential
++ *@pwm_period    : pwm period
++ *@pwm_ctrl      : pwm disable, bank a or b, active high or low
++ */
++struct lm3630a_platform_data {
++
++	/* led a config.  */
++	const char *leda_label;
++	int leda_init_brt;
++	int leda_max_brt;
++	enum lm3630a_leda_ctrl leda_ctrl;
++	/* led b config. */
++	const char *ledb_label;
++	int ledb_init_brt;
++	int ledb_max_brt;
++	enum lm3630a_ledb_ctrl ledb_ctrl;
++	/* pwm config. */
++	unsigned int pwm_period;
++	enum lm3630a_pwm_ctrl pwm_ctrl;
++	int led_min_brt;
++};
++
++#endif /* __LM3630A_ICX_H */
+diff -Nru a/drivers/video/backlight/pwm_bl_icx.c b/drivers/video/backlight/pwm_bl_icx.c
+--- a/drivers/video/backlight/pwm_bl_icx.c	1970-01-01 00:00:00.000000000 +0000
++++ b/drivers/video/backlight/pwm_bl_icx.c	2026-12-01 14:44:45.144716040 +0000
+@@ -0,0 +1,779 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Simple PWM based backlight control, board code has to setup
++ * 1) pin configuration so PWM waveforms can output
++ * 2) platform_data being correctly configured
++ * Copyright 2021 Sony Corporation
++ */
++
++#include <linux/delay.h>
++#include <linux/gpio/consumer.h>
++#include <linux/gpio.h>
++#include <linux/module.h>
++#include <linux/kernel.h>
++#include <linux/init.h>
++#include <linux/platform_device.h>
++#include <linux/fb.h>
++#include <linux/backlight.h>
++#include <linux/err.h>
++#include <linux/pwm.h>
++#include <linux/pwm_backlight.h>
++#include <linux/regulator/consumer.h>
++#include <linux/slab.h>
++
++struct pwm_bl_data {
++	struct pwm_device	*pwm;
++	struct device		*dev;
++	unsigned int		lth_brightness;
++	unsigned int		*levels;
++	bool			enabled;
++	struct regulator	*power_supply;
++	struct gpio_desc	*enable_gpio;
++	unsigned int		scale;
++	bool			legacy;
++	unsigned int		post_pwm_on_delay;
++	unsigned int		pwm_off_delay;
++	unsigned int		pwm_on_delay;
++	unsigned int		post_pwm_off_delay;
++	int			(*notify)(struct device *,
++					  int brightness);
++	void			(*notify_after)(struct device *,
++					int brightness);
++	int			(*check_fb)(struct device *, struct fb_info *);
++	void			(*exit)(struct device *);
++	char			fb_id[16];
++	struct gpio_desc	*bl_en_gpio;
++};
++
++static void pwm_backlight_power_on(struct pwm_bl_data *pb)
++{
++	struct pwm_state state;
++	int err;
++
++	pwm_get_state(pb->pwm, &state);
++	if (pb->enabled)
++		return;
++
++	/* set BL_EN high */
++	if (pb->bl_en_gpio)
++		gpiod_set_value_cansleep(pb->bl_en_gpio, 1);
++
++	err = regulator_enable(pb->power_supply);
++	if (err < 0)
++		dev_err(pb->dev, "failed to enable power supply\n");
++
++	if (pb->pwm_on_delay)
++		msleep(pb->pwm_on_delay);
++
++	state.enabled = true;
++	pwm_apply_state(pb->pwm, &state);
++
++	if (pb->post_pwm_on_delay)
++		msleep(pb->post_pwm_on_delay);
++
++	if (pb->enable_gpio)
++		gpiod_set_value_cansleep(pb->enable_gpio, 1);
++
++	pb->enabled = true;
++}
++
++static void pwm_backlight_power_off(struct pwm_bl_data *pb)
++{
++	struct pwm_state state;
++
++	pwm_get_state(pb->pwm, &state);
++	if (!pb->enabled)
++		return;
++
++	if (pb->enable_gpio)
++		gpiod_set_value_cansleep(pb->enable_gpio, 0);
++
++	if (pb->pwm_off_delay)
++		msleep(pb->pwm_off_delay);
++
++	state.enabled = false;
++	state.duty_cycle = 0;
++	pwm_apply_state(pb->pwm, &state);
++
++	if (pb->post_pwm_off_delay)
++		msleep(pb->post_pwm_off_delay);
++
++	regulator_disable(pb->power_supply);
++
++	/* set BL_EN low */
++	if (pb->bl_en_gpio)
++		gpiod_set_value_cansleep(pb->bl_en_gpio, 0);
++
++	pb->enabled = false;
++}
++
++static int compute_duty_cycle(struct pwm_bl_data *pb, int brightness)
++{
++	unsigned int lth = pb->lth_brightness;
++	struct pwm_state state;
++	u64 duty_cycle;
++
++	pwm_get_state(pb->pwm, &state);
++
++	if (pb->levels)
++		duty_cycle = pb->levels[brightness];
++	else
++		duty_cycle = brightness;
++
++	duty_cycle *= state.period - lth;
++	do_div(duty_cycle, pb->scale);
++
++	return duty_cycle + lth;
++}
++
++static int pwm_backlight_update_status(struct backlight_device *bl)
++{
++	struct pwm_bl_data *pb = bl_get_data(bl);
++	int brightness = bl->props.brightness;
++	struct pwm_state state;
++
++	if (bl->props.power != FB_BLANK_UNBLANK ||
++	    bl->props.fb_blank != FB_BLANK_UNBLANK ||
++	    bl->props.state & BL_CORE_FBBLANK)
++		brightness = 0;
++
++	if (pb->notify)
++		brightness = pb->notify(pb->dev, brightness);
++
++	if (brightness > 0) {
++		pwm_get_state(pb->pwm, &state);
++		state.duty_cycle = compute_duty_cycle(pb, brightness);
++		pwm_apply_state(pb->pwm, &state);
++		pwm_backlight_power_on(pb);
++	} else
++		pwm_backlight_power_off(pb);
++
++	if (pb->notify_after)
++		pb->notify_after(pb->dev, brightness);
++
++	return 0;
++}
++
++static int pwm_backlight_check_fb(struct backlight_device *bl,
++				  struct fb_info *info)
++{
++	struct pwm_bl_data *pb = bl_get_data(bl);
++
++	return !pb->check_fb || pb->check_fb(pb->dev, info);
++}
++
++static const struct backlight_ops pwm_backlight_ops = {
++	.update_status	= pwm_backlight_update_status,
++	.check_fb	= pwm_backlight_check_fb,
++};
++
++#ifdef CONFIG_OF
++#define PWM_LUMINANCE_SCALE	10000 /* luminance scale */
++
++/*
++ * CIE lightness to PWM conversion.
++ *
++ * The CIE 1931 lightness formula is what actually describes how we perceive
++ * light:
++ *          Y = (L* / 902.3)           if L* ≤ 0.08856
++ *          Y = ((L* + 16) / 116)^3    if L* > 0.08856
++ *
++ * Where Y is the luminance, the amount of light coming out of the screen, and
++ * is a number between 0.0 and 1.0; and L* is the lightness, how bright a human
++ * perceives the screen to be, and is a number between 0 and 100.
++ *
++ * The following function does the fixed point maths needed to implement the
++ * above formula.
++ */
++static u64 cie1931(unsigned int lightness, unsigned int scale)
++{
++	u64 retval;
++
++	lightness *= 100;
++	if (lightness <= (8 * scale)) {
++		retval = DIV_ROUND_CLOSEST_ULL(lightness * 10, 9023);
++	} else {
++		retval = int_pow((lightness + (16 * scale)) / 116, 3);
++		retval = DIV_ROUND_CLOSEST_ULL(retval, (scale * scale));
++	}
++
++	return retval;
++}
++
++/*
++ * Create a default correction table for PWM values to create linear brightness
++ * for LED based backlights using the CIE1931 algorithm.
++ */
++static
++int pwm_backlight_brightness_default(struct device *dev,
++				     struct platform_pwm_backlight_data *data,
++				     unsigned int period)
++{
++	unsigned int i;
++	u64 retval;
++
++	/*
++	 * Once we have 4096 levels there's little point going much higher...
++	 * neither interactive sliders nor animation benefits from having
++	 * more values in the table.
++	 */
++	data->max_brightness =
++		min((int)DIV_ROUND_UP(period, fls(period)), 4096);
++
++	data->levels = devm_kcalloc(dev, data->max_brightness,
++				    sizeof(*data->levels), GFP_KERNEL);
++	if (!data->levels)
++		return -ENOMEM;
++
++	/* Fill the table using the cie1931 algorithm */
++	for (i = 0; i < data->max_brightness; i++) {
++		retval = cie1931((i * PWM_LUMINANCE_SCALE) /
++				 data->max_brightness, PWM_LUMINANCE_SCALE) *
++				 period;
++		retval = DIV_ROUND_CLOSEST_ULL(retval, PWM_LUMINANCE_SCALE);
++		if (retval > UINT_MAX)
++			return -EINVAL;
++		data->levels[i] = (unsigned int)retval;
++	}
++
++	data->dft_brightness = data->max_brightness / 2;
++	data->max_brightness--;
++
++	return 0;
++}
++
++static int pwm_backlight_check_fb_name(struct device *dev, struct fb_info *info)
++{
++	struct backlight_device *bl = dev_get_drvdata(dev);
++	struct pwm_bl_data *pb = bl_get_data(bl);
++
++	if (strcmp(info->fix.id, pb->fb_id) == 0)
++		return true;
++
++	return false;
++}
++
++static int pwm_backlight_parse_dt(struct device *dev,
++				  struct platform_pwm_backlight_data *data)
++{
++	struct device_node *node = dev->of_node;
++	unsigned int num_levels = 0;
++	unsigned int levels_count;
++	unsigned int num_steps = 0;
++	struct property *prop;
++	unsigned int *table;
++	int length;
++	u32 value;
++	int ret;
++	const char *names;
++
++	if (!node)
++		return -ENODEV;
++
++	memset(data, 0, sizeof(*data));
++
++	if (!of_property_read_string(node, "fb-names", &names)) {
++		strcpy(data->fb_id, names);
++		data->check_fb = &pwm_backlight_check_fb_name;
++	}
++
++	/*
++	 * These values are optional and set as 0 by default, the out values
++	 * are modified only if a valid u32 value can be decoded.
++	 */
++	of_property_read_u32(node, "post-pwm-on-delay-ms",
++			     &data->post_pwm_on_delay);
++	of_property_read_u32(node, "pwm-off-delay-ms", &data->pwm_off_delay);
++
++	data->enable_gpio = -EINVAL;
++
++	/*
++	 * Determine the number of brightness levels, if this property is not
++	 * set a default table of brightness levels will be used.
++	 */
++	prop = of_find_property(node, "brightness-levels", &length);
++	if (!prop)
++		return 0;
++
++	data->max_brightness = length / sizeof(u32);
++
++	/* read brightness levels from DT property */
++	if (data->max_brightness > 0) {
++		size_t size = sizeof(*data->levels) * data->max_brightness;
++		unsigned int i, j, n = 0;
++
++		data->levels = devm_kzalloc(dev, size, GFP_KERNEL);
++		if (!data->levels)
++			return -ENOMEM;
++
++		ret = of_property_read_u32_array(node, "brightness-levels",
++						 data->levels,
++						 data->max_brightness);
++		if (ret < 0)
++			return ret;
++
++		ret = of_property_read_u32(node, "default-brightness-level",
++					   &value);
++		if (ret < 0)
++			return ret;
++
++		data->dft_brightness = value;
++
++		/*
++		 * This property is optional, if is set enables linear
++		 * interpolation between each of the values of brightness levels
++		 * and creates a new pre-computed table.
++		 */
++		of_property_read_u32(node, "num-interpolated-steps",
++				     &num_steps);
++
++		/*
++		 * Make sure that there is at least two entries in the
++		 * brightness-levels table, otherwise we can't interpolate
++		 * between two points.
++		 */
++		if (num_steps) {
++			if (data->max_brightness < 2) {
++				dev_err(dev, "can't interpolate\n");
++				return -EINVAL;
++			}
++
++			/*
++			 * Recalculate the number of brightness levels, now
++			 * taking in consideration the number of interpolated
++			 * steps between two levels.
++			 */
++			for (i = 0; i < data->max_brightness - 1; i++) {
++				if ((data->levels[i + 1] - data->levels[i]) /
++				   num_steps)
++					num_levels += num_steps;
++				else
++					num_levels++;
++			}
++			num_levels++;
++			dev_dbg(dev, "new number of brightness levels: %d\n",
++				num_levels);
++
++			/*
++			 * Create a new table of brightness levels with all the
++			 * interpolated steps.
++			 */
++			size = sizeof(*table) * num_levels;
++			table = devm_kzalloc(dev, size, GFP_KERNEL);
++			if (!table)
++				return -ENOMEM;
++
++			/* Fill the interpolated table. */
++			levels_count = 0;
++			for (i = 0; i < data->max_brightness - 1; i++) {
++				value = data->levels[i];
++				n = (data->levels[i + 1] - value) / num_steps;
++				if (n > 0) {
++					for (j = 0; j < num_steps; j++) {
++						table[levels_count] = value;
++						value += n;
++						levels_count++;
++					}
++				} else {
++					table[levels_count] = data->levels[i];
++					levels_count++;
++				}
++			}
++			table[levels_count] = data->levels[i];
++
++			/*
++			 * As we use interpolation lets remove current
++			 * brightness levels table and replace for the
++			 * new interpolated table.
++			 */
++			devm_kfree(dev, data->levels);
++			data->levels = table;
++
++			/*
++			 * Reassign max_brightness value to the new total number
++			 * of brightness levels.
++			 */
++			data->max_brightness = num_levels;
++		}
++
++		data->max_brightness--;
++	}
++	return 0;
++}
++
++static const struct of_device_id pwm_backlight_of_match[] = {
++	{ .compatible = "pwm-backlight-icx" },
++	{ }
++};
++
++MODULE_DEVICE_TABLE(of, pwm_backlight_of_match);
++#else
++static int pwm_backlight_parse_dt(struct device *dev,
++				  struct platform_pwm_backlight_data *data)
++{
++	return -ENODEV;
++}
++
++static
++int pwm_backlight_brightness_default(struct device *dev,
++				     struct platform_pwm_backlight_data *data,
++				     unsigned int period)
++{
++	return -ENODEV;
++}
++#endif
++
++static bool pwm_backlight_is_linear(struct platform_pwm_backlight_data *data)
++{
++	unsigned int nlevels = data->max_brightness + 1;
++	unsigned int min_val = data->levels[0];
++	unsigned int max_val = data->levels[nlevels - 1];
++	/*
++	 * Multiplying by 128 means that even in pathological cases such
++	 * as (max_val - min_val) == nlevels the error at max_val is less
++	 * than 1%.
++	 */
++	unsigned int slope = (128 * (max_val - min_val)) / nlevels;
++	unsigned int margin = (max_val - min_val) / 20; /* 5% */
++	int i;
++
++	for (i = 1; i < nlevels; i++) {
++		unsigned int linear_value = min_val + ((i * slope) / 128);
++		unsigned int delta = abs(linear_value - data->levels[i]);
++
++		if (delta > margin)
++			return false;
++	}
++
++	return true;
++}
++
++static int pwm_backlight_initial_power_state(const struct pwm_bl_data *pb)
++{
++	struct device_node *node = pb->dev->of_node;
++
++	/* Not booted with device tree or no phandle link to the node */
++	if (!node || !node->phandle)
++		return FB_BLANK_UNBLANK;
++
++	/*
++	 * If the driver is probed from the device tree and there is a
++	 * phandle link pointing to the backlight node, it is safe to
++	 * assume that another driver will enable the backlight at the
++	 * appropriate time. Therefore, if it is disabled, keep it so.
++	 */
++
++	/* if the enable GPIO is disabled, do not enable the backlight */
++	if (pb->enable_gpio && gpiod_get_value_cansleep(pb->enable_gpio) == 0)
++		return FB_BLANK_POWERDOWN;
++
++	/* The regulator is disabled, do not enable the backlight */
++	if (!regulator_is_enabled(pb->power_supply))
++		return FB_BLANK_POWERDOWN;
++
++	/* The PWM is disabled, keep it like this */
++	if (!pwm_is_enabled(pb->pwm))
++		return FB_BLANK_POWERDOWN;
++
++	return FB_BLANK_UNBLANK;
++}
++
++static int pwm_backlight_probe(struct platform_device *pdev)
++{
++	struct platform_pwm_backlight_data *data = dev_get_platdata(&pdev->dev);
++	struct platform_pwm_backlight_data defdata;
++	struct backlight_properties props;
++	struct backlight_device *bl;
++	struct device_node *node = pdev->dev.of_node;
++	struct pwm_bl_data *pb;
++	struct pwm_state state;
++	unsigned int i;
++	int ret;
++
++	if (!data) {
++		ret = pwm_backlight_parse_dt(&pdev->dev, &defdata);
++		if (ret < 0) {
++			dev_err(&pdev->dev, "failed to find platform data\n");
++			return ret;
++		}
++
++		data = &defdata;
++	}
++
++	if (data->init) {
++		ret = data->init(&pdev->dev);
++		if (ret < 0)
++			return ret;
++	}
++
++	pb = devm_kzalloc(&pdev->dev, sizeof(*pb), GFP_KERNEL);
++	if (!pb) {
++		ret = -ENOMEM;
++		goto err_alloc;
++	}
++
++	pb->notify = data->notify;
++	pb->notify_after = data->notify_after;
++	pb->check_fb = data->check_fb;
++	pb->exit = data->exit;
++	pb->dev = &pdev->dev;
++	pb->enabled = false;
++	pb->post_pwm_on_delay = data->post_pwm_on_delay;
++	pb->pwm_off_delay = data->pwm_off_delay;
++	of_property_read_u32(node, "pwm-on-delay-ms",
++			     &pb->pwm_on_delay);
++	of_property_read_u32(node, "post-pwm-off-delay-ms",
++			     &pb->post_pwm_off_delay);
++
++	strcpy(pb->fb_id, data->fb_id);
++
++	/* Get BL_EN GPIO */
++	pb->bl_en_gpio = devm_gpiod_get_optional(&pdev->dev, "bl_en",
++						 GPIOD_OUT_HIGH);
++	if (IS_ERR(pb->bl_en_gpio)) {
++		ret = PTR_ERR(pb->bl_en_gpio);
++		goto err_alloc;
++	}
++
++	pb->enable_gpio = devm_gpiod_get_optional(&pdev->dev, "enable",
++						  GPIOD_ASIS);
++	if (IS_ERR(pb->enable_gpio)) {
++		ret = PTR_ERR(pb->enable_gpio);
++		goto err_alloc;
++	}
++
++	/*
++	 * Compatibility fallback for drivers still using the integer GPIO
++	 * platform data. Must go away soon.
++	 */
++	if (!pb->enable_gpio && gpio_is_valid(data->enable_gpio)) {
++		ret = devm_gpio_request_one(&pdev->dev, data->enable_gpio,
++					    GPIOF_OUT_INIT_HIGH, "enable");
++		if (ret < 0) {
++			dev_err(&pdev->dev, "failed to request GPIO#%d: %d\n",
++				data->enable_gpio, ret);
++			goto err_alloc;
++		}
++
++		pb->enable_gpio = gpio_to_desc(data->enable_gpio);
++	}
++
++	/*
++	 * If the GPIO is not known to be already configured as output, that
++	 * is, if gpiod_get_direction returns either 1 or -EINVAL, change the
++	 * direction to output and set the GPIO as active.
++	 * Do not force the GPIO to active when it was already output as it
++	 * could cause backlight flickering or we would enable the backlight too
++	 * early. Leave the decision of the initial backlight state for later.
++	 */
++	if (pb->enable_gpio &&
++	    gpiod_get_direction(pb->enable_gpio) != 0)
++		gpiod_direction_output(pb->enable_gpio, 1);
++
++	pb->power_supply = devm_regulator_get(&pdev->dev, "power");
++	if (IS_ERR(pb->power_supply)) {
++		ret = PTR_ERR(pb->power_supply);
++		goto err_alloc;
++	}
++
++	pb->pwm = devm_pwm_get(&pdev->dev, NULL);
++	if (IS_ERR(pb->pwm) && PTR_ERR(pb->pwm) != -EPROBE_DEFER && !node) {
++		dev_err(&pdev->dev, "unable to request PWM, trying legacy API\n");
++		pb->legacy = true;
++		pb->pwm = pwm_request(data->pwm_id, "pwm-backlight-icx");
++	}
++
++	if (IS_ERR(pb->pwm)) {
++		ret = PTR_ERR(pb->pwm);
++		if (ret != -EPROBE_DEFER)
++			dev_err(&pdev->dev, "unable to request PWM\n");
++		goto err_alloc;
++	}
++
++	dev_dbg(&pdev->dev, "got pwm for backlight\n");
++
++	/* Sync up PWM state. */
++	pwm_init_state(pb->pwm, &state);
++
++	/*
++	 * The DT case will set the pwm_period_ns field to 0 and store the
++	 * period, parsed from the DT, in the PWM device. For the non-DT case,
++	 * set the period from platform data if it has not already been set
++	 * via the PWM lookup table.
++	 */
++	if (!state.period && (data->pwm_period_ns > 0))
++		state.period = data->pwm_period_ns;
++
++	ret = pwm_apply_state(pb->pwm, &state);
++	if (ret) {
++		dev_err(&pdev->dev, "failed to apply initial PWM state: %d\n",
++			ret);
++		goto err_alloc;
++	}
++
++	memset(&props, 0, sizeof(struct backlight_properties));
++
++	if (data->levels) {
++		/*
++		 * For the DT case, only when brightness levels is defined
++		 * data->levels is filled. For the non-DT case, data->levels
++		 * can come from platform data, however is not usual.
++		 */
++		for (i = 0; i <= data->max_brightness; i++) {
++			if (data->levels[i] > pb->scale)
++				pb->scale = data->levels[i];
++
++			pb->levels = data->levels;
++		}
++
++		if (pwm_backlight_is_linear(data))
++			props.scale = BACKLIGHT_SCALE_LINEAR;
++		else
++			props.scale = BACKLIGHT_SCALE_NON_LINEAR;
++	} else if (!data->max_brightness) {
++		/*
++		 * If no brightness levels are provided and max_brightness is
++		 * not set, use the default brightness table. For the DT case,
++		 * max_brightness is set to 0 when brightness levels is not
++		 * specified. For the non-DT case, max_brightness is usually
++		 * set to some value.
++		 */
++
++		/* Get the PWM period (in nanoseconds) */
++		pwm_get_state(pb->pwm, &state);
++
++		ret = pwm_backlight_brightness_default(&pdev->dev, data,
++						       state.period);
++		if (ret < 0) {
++			dev_err(&pdev->dev,
++				"failed to setup default brightness table\n");
++			goto err_alloc;
++		}
++
++		for (i = 0; i <= data->max_brightness; i++) {
++			if (data->levels[i] > pb->scale)
++				pb->scale = data->levels[i];
++
++			pb->levels = data->levels;
++		}
++
++		props.scale = BACKLIGHT_SCALE_NON_LINEAR;
++	} else {
++		/*
++		 * That only happens for the non-DT case, where platform data
++		 * sets the max_brightness value.
++		 */
++		pb->scale = data->max_brightness;
++	}
++
++	pb->lth_brightness = data->lth_brightness * (div_u64(state.period,
++				pb->scale));
++
++	props.type = BACKLIGHT_RAW;
++	props.max_brightness = data->max_brightness;
++	bl = backlight_device_register(dev_name(&pdev->dev), &pdev->dev, pb,
++				       &pwm_backlight_ops, &props);
++	if (IS_ERR(bl)) {
++		dev_err(&pdev->dev, "failed to register backlight\n");
++		ret = PTR_ERR(bl);
++		if (pb->legacy)
++			pwm_free(pb->pwm);
++		goto err_alloc;
++	}
++
++	if (data->dft_brightness > data->max_brightness) {
++		dev_warn(&pdev->dev,
++			 "invalid default brightness level: %u, using %u\n",
++			 data->dft_brightness, data->max_brightness);
++		data->dft_brightness = data->max_brightness;
++	}
++
++	bl->props.brightness = data->dft_brightness;
++	bl->props.power = pwm_backlight_initial_power_state(pb);
++	backlight_update_status(bl);
++
++	platform_set_drvdata(pdev, bl);
++	return 0;
++
++err_alloc:
++	if (data->exit)
++		data->exit(&pdev->dev);
++	return ret;
++}
++
++static int pwm_backlight_remove(struct platform_device *pdev)
++{
++	struct backlight_device *bl = platform_get_drvdata(pdev);
++	struct pwm_bl_data *pb = bl_get_data(bl);
++
++	backlight_device_unregister(bl);
++	pwm_backlight_power_off(pb);
++
++	if (pb->exit)
++		pb->exit(&pdev->dev);
++	if (pb->legacy)
++		pwm_free(pb->pwm);
++
++	return 0;
++}
++
++static void pwm_backlight_shutdown(struct platform_device *pdev)
++{
++	struct backlight_device *bl = platform_get_drvdata(pdev);
++	struct pwm_bl_data *pb = bl_get_data(bl);
++
++	pwm_backlight_power_off(pb);
++}
++
++#ifdef CONFIG_PM_SLEEP
++static int pwm_backlight_suspend(struct device *dev)
++{
++	struct backlight_device *bl = dev_get_drvdata(dev);
++	struct pwm_bl_data *pb = bl_get_data(bl);
++
++	if (pb->notify)
++		pb->notify(pb->dev, 0);
++
++	pwm_backlight_power_off(pb);
++
++	if (pb->notify_after)
++		pb->notify_after(pb->dev, 0);
++
++	return 0;
++}
++
++static int pwm_backlight_resume(struct device *dev)
++{
++	struct backlight_device *bl = dev_get_drvdata(dev);
++
++	backlight_update_status(bl);
++
++	return 0;
++}
++#endif
++
++static const struct dev_pm_ops pwm_backlight_pm_ops = {
++#ifdef CONFIG_PM_SLEEP
++	.suspend = pwm_backlight_suspend,
++	.resume = pwm_backlight_resume,
++	.poweroff = pwm_backlight_suspend,
++	.restore = pwm_backlight_resume,
++#endif
++};
++
++static struct platform_driver pwm_backlight_driver = {
++	.driver		= {
++		.name		= "pwm-backlight-icx",
++		.pm		= &pwm_backlight_pm_ops,
++		.of_match_table	= of_match_ptr(pwm_backlight_of_match),
++	},
++	.probe		= pwm_backlight_probe,
++	.remove		= pwm_backlight_remove,
++	.shutdown	= pwm_backlight_shutdown,
++};
++
++module_platform_driver(pwm_backlight_driver);
++
++MODULE_DESCRIPTION("PWM based Backlight Driver");
++MODULE_LICENSE("GPL v2");
++MODULE_ALIAS("platform:pwm-backlight");

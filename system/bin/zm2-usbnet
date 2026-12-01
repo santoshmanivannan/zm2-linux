@@ -1,0 +1,22 @@
+#!/bin/sh
+# USB-C Ethernet gadget (CDC-ECM) + DHCP for the Mac + root shell on 172.16.42.1:23 (USB only)
+BB=/usr/local/lib/zm2/busybox
+modprobe libcomposite 2>/dev/null
+mountpoint -q /sys/kernel/config || mount -t configfs configfs /sys/kernel/config
+for r in /sys/class/usb_role/*/role; do [ -f "$r" ] && echo device > "$r"; done
+G=/sys/kernel/config/usb_gadget/zm2
+if [ ! -d $G ]; then
+  mkdir -p $G && cd $G
+  echo 0x1d6b > idVendor; echo 0x0104 > idProduct
+  mkdir -p strings/0x409 configs/c.1/strings/0x409 functions/ecm.usb0
+  echo "WM1ZM2-Linux" > strings/0x409/product; echo zm2 > strings/0x409/serialnumber
+  echo ECM > configs/c.1/strings/0x409/configuration
+  ln -s functions/ecm.usb0 configs/c.1/
+  ls /sys/class/udc | head -1 > UDC
+fi
+for i in $(seq 1 10); do [ -e /sys/class/net/usb0 ] && break; sleep 1; done
+ip link set usb0 up; ip addr replace 172.16.42.1/24 dev usb0
+mkdir -p /run/zm2; printf 'start 172.16.42.2\nend 172.16.42.2\ninterface usb0\noption subnet 255.255.255.0\nlease_file /run/zm2/udhcpd.leases\n' > /run/zm2/udhcpd.conf
+touch /run/zm2/udhcpd.leases
+$BB udhcpd /run/zm2/udhcpd.conf
+exec $BB telnetd -F -b 172.16.42.1 -p 23 -l /bin/bash

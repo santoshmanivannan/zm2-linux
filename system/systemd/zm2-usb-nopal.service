@@ -1,0 +1,12 @@
+[Unit]
+Description=ZM2 keep PGGB-Audio-Link (PAL) off the USB link (PAL over the Mac USB network starves; Wi-Fi is clean)
+Before=pggb-audio-link.service
+After=network-pre.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/sh -c "I=iptables-legacy; for r in \"INPUT -i usb0 -p udp --dport 47471 -j DROP\" \"OUTPUT -o usb0 -p udp --sport 47471 -j DROP\" \"INPUT -i usb0 -p tcp --dport 47470 -j REJECT --reject-with tcp-reset\"; do $I -C $r 2>/dev/null || $I -A $r; done"
+
+[Install]
+WantedBy=multi-user.target

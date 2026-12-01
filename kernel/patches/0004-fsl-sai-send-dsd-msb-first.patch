@@ -1,0 +1,37 @@
+diff -Nru a/sound/soc/fsl/fsl_sai.c b/sound/soc/fsl/fsl_sai.c
+--- a/sound/soc/fsl/fsl_sai.c	2026-12-01 14:44:45.190966427 +0000
++++ b/sound/soc/fsl/fsl_sai.c	2026-12-01 14:44:45.192344233 +0000
+@@ -26,6 +26,12 @@
+ 
+ #include "fsl_dsd.h"
+ #include "fsl_sai.h"
++
++/* ZM2: standard ALSA DSD_U32_LE is MSB-first (oldest bit = bit 31).
++ * NXP default (0) is LSB-first, matching raw DSF bytes only. */
++static bool zm2_dsd_msb_first = true;
++module_param(zm2_dsd_msb_first, bool, 0644);
++MODULE_PARM_DESC(zm2_dsd_msb_first, "DSD: send standard MSB-first ALSA DSD (1) or raw DSF LSB-first (0)");
+ #include "imx-pcm.h"
+ 
+ #define FSL_SAI_FLAGS (FSL_SAI_CSR_SEIE |\
+@@ -376,7 +382,10 @@
+ 		break;
+ 	case SND_SOC_DAIFMT_PDM:
+ 		val_cr2 |= FSL_SAI_CR2_BCP;
+-		val_cr4 &= ~FSL_SAI_CR4_MF;
++		if (zm2_dsd_msb_first)
++			val_cr4 |= FSL_SAI_CR4_MF;
++		else
++			val_cr4 &= ~FSL_SAI_CR4_MF;
+ 		sai->is_dsp_mode = true;
+ 		break;
+ 	case SND_SOC_DAIFMT_RIGHT_J:
+@@ -691,7 +700,7 @@
+ 	val_cr5 |= FSL_SAI_CR5_WNW(slot_width);
+ 	val_cr5 |= FSL_SAI_CR5_W0W(slot_width);
+ 
+-	if (sai->is_lsb_first || sai->is_dsd)
++	if (sai->is_lsb_first || (sai->is_dsd && !zm2_dsd_msb_first))
+ 		val_cr5 |= FSL_SAI_CR5_FBT(0);
+ 	else
+ 		val_cr5 |= FSL_SAI_CR5_FBT(word_width - 1);

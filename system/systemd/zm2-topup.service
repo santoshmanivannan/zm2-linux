@@ -1,0 +1,12 @@
+[Unit]
+Description=ZM2 Direct DC auto top-up
+After=zm2-power.service
+
+[Service]
+ExecStart=/usr/local/lib/zm2/zm2-topup
+Nice=10
+Restart=always
+RestartSec=30
+
+[Install]
+WantedBy=multi-user.target

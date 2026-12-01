@@ -1,0 +1,4 @@
+[Match]
+Name=usb0
+[Link]
+Unmanaged=yes

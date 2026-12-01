@@ -1,0 +1,27 @@
+#!/bin/sh
+# Direct DC auto top-up. The battery still drains slowly in Direct DC, so:
+#   below LOW%  and nothing playing -> charge
+#   below FLOOR%                    -> charge even while playing
+#   at HIGH% (or when playback starts, unless under FLOOR) -> back to Direct DC
+# /etc/zm2/topup holds "LOW HIGH FLOOR" (default 40 60 15).
+SW=$(find /sys -name zm2_direct_dc 2>/dev/null | head -1)
+[ -n "$SW" ] || exit 0
+charging=0
+playing() { for d in 0 1 2 3; do s=$(head -1 /proc/asound/card0/pcm${d}p/sub0/status 2>/dev/null); [ -n "$s" ] && [ "$s" != closed ] && return 0; done; return 1; }
+while true; do
+  set -- $(cat /etc/zm2/topup 2>/dev/null); LOW=${1:-40}; HIGH=${2:-60}; FLOOR=${3:-15}
+  mode=$(cat /etc/zm2/power_mode 2>/dev/null); cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null); cap=${cap:-100}
+  online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null)
+  if [ "$mode" != directdc ]; then charging=0
+  elif [ $charging = 0 ]; then
+    if [ "$online" = 1 ] && { [ $cap -lt $FLOOR ] || { [ $cap -lt $LOW ] && ! playing; }; }; then
+      echo 0 > $SW; charging=1; echo "zm2-topup: battery $cap%, charging to $HIGH%" > /dev/kmsg
+    fi
+  else
+    if [ $cap -ge $HIGH ] || { [ $cap -ge $FLOOR ] && playing; } || [ "$online" != 1 ]; then
+      echo 1 > $SW; charging=0; echo "zm2-topup: battery $cap%, back to Direct DC" > /dev/kmsg
+    fi
+  fi
+  echo $charging > /run/zm2-topup
+  sleep 60
+done

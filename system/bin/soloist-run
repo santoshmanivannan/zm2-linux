@@ -1,0 +1,10 @@
+#!/bin/sh
+# Spotify Soloist on the ZM2: official Soloist binary + newer glibc + libpulse->ALSA shim
+[ -r /etc/soloist/env ] && . /etc/soloist/env
+[ -n "$SOLOIST_API_KEY" ] || { echo 'no API key in /etc/soloist/env'; exit 1; }
+G=/opt/soloist/glibc; S=/opt/soloist/shim
+mkdir -p /run/soloist /var/lib/soloist /var/cache/soloist
+export APULSE_PLAYBACK_DEVICE=${APULSE_PLAYBACK_DEVICE:-zm2-spotify}
+export APULSE_YIELD_PATH=/run/soloist/release-card
+export APULSE_EXTERNAL_VOLUME=1
+exec $G/ld-linux-aarch64.so.1 --library-path $S:$G:/lib/aarch64-linux-gnu:/usr/lib/aarch64-linux-gnu /opt/soloist/soloist -n "${SOLOIST_NAME:-ZM2}" -k "$SOLOIST_API_KEY" -D /var/lib/soloist -C /var/cache/soloist -z 300 -w 127.0.0.1:9091

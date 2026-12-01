@@ -1,0 +1,100 @@
+#!/bin/sh
+# WM1ZM2 Linux test init: runs from RAM only, never touches internal storage.
+export PATH=/bin:/opt/bin
+/bin/busybox --install -s /bin 2>/dev/null
+exec >/dev/kmsg 2>&1 </dev/null || true
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t devtmpfs devtmpfs /dev 2>/dev/null
+mkdir -p /dev/pts && mount -t devpts devpts /dev/pts
+mount -t tmpfs tmpfs /tmp
+mount -t configfs configfs /sys/kernel/config 2>/dev/null
+mount -t debugfs debugfs /sys/kernel/debug 2>/dev/null
+log(){ echo "zm2-init: $*" > /dev/kmsg; echo "zm2-init: $*" > /dev/tty0 2>/dev/null; }
+log "Linux is up on the WM1ZM2 (slot b test)"
+
+# Card system: if a microSD with an ext4 partition labelled ZM2ROOT holds a Linux
+# system, start it. Two failed card boots in a row (no "boot ok" from the card
+# system) drop back to this RAM system. Add zm2.ram to the cmdline to skip it.
+try_card() {
+  grep -q zm2.ram /proc/cmdline && return 1
+  for i in 1 2 3 4 5; do [ -b /dev/mmcblk1p1 ] && break; sleep 1; done
+  [ -b /dev/mmcblk1p1 ] || return 1
+  blkid /dev/mmcblk1p1 | grep -q 'LABEL="ZM2ROOT"' || return 1
+  mkdir -p /newroot && mount -t ext4 /dev/mmcblk1p1 /newroot || return 1
+  if [ ! -x /newroot/sbin/init ] && [ ! -L /newroot/sbin/init ]; then umount /newroot; return 1; fi
+  n=$(cat /newroot/.zm2-boot-attempt 2>/dev/null || echo 0)
+  if [ "$n" -ge 2 ]; then log "card system failed twice, staying in RAM system (delete /.zm2-boot-attempt on the card to retry)"; umount /newroot; return 1; fi
+  echo $((n+1)) > /newroot/.zm2-boot-attempt; sync
+  log "starting card system (attempt $((n+1)))"
+  return 0
+}
+if try_card; then
+  for m in /sys/kernel/debug /sys/kernel/config /dev/pts /tmp; do umount $m 2>/dev/null; done
+  mount --move /dev /newroot/dev; mount --move /proc /newroot/proc; mount --move /sys /newroot/sys
+  exec switch_root /newroot /sbin/init
+fi
+
+# Keep the hardware watchdog fed so the player doesn't reset itself
+[ -e /dev/watchdog ] && watchdog -t 5 /dev/watchdog
+
+# Put the USB-C port into device (gadget) mode
+for r in /sys/class/usb_role/*/role; do [ -f "$r" ] && echo device > "$r" 2>/dev/null; done
+for m in /sys/kernel/debug/*.dwc3/mode; do [ -f "$m" ] && echo device > "$m" 2>/dev/null; done
+sleep 2
+
+# USB Ethernet (CDC-ECM, works on macOS without drivers)
+G=/sys/kernel/config/usb_gadget/zm2
+mkdir -p $G && cd $G
+echo 0x1d6b > idVendor; echo 0x0104 > idProduct
+mkdir -p strings/0x409
+echo "WM1ZM2-Linux" > strings/0x409/product
+echo "zm2test" > strings/0x409/serialnumber
+mkdir -p configs/c.1/strings/0x409 functions/ecm.usb0
+echo "ECM" > configs/c.1/strings/0x409/configuration
+ln -s functions/ecm.usb0 configs/c.1/
+UDC=$(ls /sys/class/udc | head -1)
+log "UDC: ${UDC:-none found}"
+[ -n "$UDC" ] && echo "$UDC" > UDC
+cd /
+sleep 2
+ip link set usb0 up 2>/dev/null
+ip addr add 172.16.42.1/24 dev usb0 2>/dev/null
+printf 'start 172.16.42.2\nend 172.16.42.2\ninterface usb0\noption subnet 255.255.255.0\n' > /etc/udhcpd.conf
+touch /var/run/udhcpd.leases
+udhcpd /etc/udhcpd.conf
+telnetd -l /bin/sh -p 23
+log "USB network ready: telnet 172.16.42.1"
+
+# Diagnostics for the first report
+{
+  echo "== uname"; uname -a
+  echo "== model"; cat /proc/device-tree/model 2>/dev/null; echo
+  echo "== sound cards"; cat /proc/asound/cards 2>/dev/null
+  echo "== pcm devices"; cat /proc/asound/pcm 2>/dev/null
+  echo "== udc"; ls /sys/class/udc
+  echo "== net"; ip addr
+  echo "== mmc"; cat /proc/partitions
+  echo "== audio dmesg"; dmesg | grep -iE "cxd3778|sai|asoc|snd|audio|rme|md6000" | tail -60
+  echo "== errors"; dmesg | grep -iE "fail|error|unable" | tail -40
+} > /tmp/diag.txt 2>&1
+log "diagnostics in /tmp/diag.txt"
+
+# Audio: Sony DAC tables, output on, follow the jack (3.5 mm SE / 4.4 mm BTL)
+zm2-audio-init &
+
+# Keep slot b alive while Linux works: once the Mac has a DHCP lease, reset slot b's
+# boot tries to 7. If Linux ever breaks before that point, the bootloader still
+# falls back to Android after the remaining tries.
+(
+  for i in $(seq 1 120); do
+    if [ -s /var/run/udhcpd.leases ] || ping -c1 -W1 172.16.42.2 >/dev/null 2>&1; then
+      zm2-slot $(zm2-part misc) refresh b >/dev/kmsg 2>&1 && log "slot b tries refreshed"; break
+    fi; sleep 2
+  done
+) &
+log "to go back to Android run: zm2-android"
+
+# Never let init exit: an exiting init makes the kernel panic and reboot.
+[ -c /dev/tty0 ] && (while true; do sh </dev/tty0 >/dev/tty0 2>&1; sleep 1; done) &
+while true; do sleep 3600; done

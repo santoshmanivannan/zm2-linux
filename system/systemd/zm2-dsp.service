@@ -1,0 +1,12 @@
+[Unit]
+Description=ZM2 DSP engine
+After=sound.target zm2-audio.service
+
+[Service]
+ExecStartPre=/sbin/modprobe snd-aloop
+ExecStart=/usr/local/lib/zm2/zm2-dsp
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

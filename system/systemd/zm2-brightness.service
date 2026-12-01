@@ -1,0 +1,8 @@
+[Unit]
+Description=ZM2 screen brightness
+After=sysinit.target
+[Service]
+Type=oneshot
+ExecStart=/bin/sh -c 'echo $(cat /etc/zm2/brightness 2>/dev/null || echo 5) > /sys/devices/platform/pwm_backlight/backlight/pwm_backlight/brightness'
+[Install]
+WantedBy=multi-user.target

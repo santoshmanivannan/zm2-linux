@@ -1,0 +1,15 @@
+#!/bin/bash
+# Run on the Mac: asks for the Wi-Fi name and password and sends them to the ZM2 over USB.
+export LC_ALL=C
+H=172.16.42.1
+read -p "Wi-Fi name (SSID): " SSID
+read -s -p "Wi-Fi password: " PSK; echo
+q(){ printf "'%s'" "$(printf %s "$1" | sed "s/'/'\\\\''/g")"; }
+( printf 'rm -f /tmp/wifi.result; nohup sh -c "zm2-wifi %s %s > /tmp/wifi.result 2>&1" >/dev/null 2>&1 &\r\n' "$(q "$SSID")" "$(q "$PSK")"; sleep 2 ) | nc $H 23 >/dev/null 2>&1
+echo "Connecting (up to a minute)..."
+for i in $(seq 1 12); do
+  sleep 5
+  out=$( (printf 'cat /tmp/wifi.result 2>/dev/null\r\n'; sleep 2) | nc $H 23 2>/dev/null | tr -d '\r\377\373\375\001\003\030\037' | grep -aE '^(ssid|wpa_state|ip_address|freq)=|inet |could not')
+  if echo "$out" | grep -qE "inet |could not"; then echo "$out"; exit 0; fi
+done
+echo "No result yet. Check later with: (printf 'zm2-wifi status\r\n'; sleep 2) | nc $H 23"

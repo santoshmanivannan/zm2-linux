@@ -1,0 +1,8 @@
+[Unit]
+Description=ZM2 USB link watchdog
+After=zm2-usbnet.service
+[Service]
+ExecStart=/usr/local/lib/zm2/zm2-usb-watch
+Restart=always
+[Install]
+WantedBy=multi-user.target
