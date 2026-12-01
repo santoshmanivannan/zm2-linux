@@ -28,6 +28,7 @@ for f in system/etc/zm2/*; do [ -e /etc/zm2/$(basename $f) ] || install -m644 "$
 install -m644 system/etc/asound.conf system/etc/shairport-sync.conf system/etc/mpd.conf system/etc/upmpdcli.conf system/etc/pggb-audio-link.conf /etc/
 install -m644 system/etc/modprobe.d/* /etc/modprobe.d/
 install -d /etc/systemd/journald.conf.d; install -m644 system/etc/journald.conf.d/* /etc/systemd/journald.conf.d/
+install -d /etc/systemd/logind.conf.d; install -m644 system/etc/logind.conf.d/* /etc/systemd/logind.conf.d/
 install -m644 system/etc/avahi/avahi-daemon.conf /etc/avahi/
 install -m644 system/etc/systemd/network/* /etc/systemd/network/
 

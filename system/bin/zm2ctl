@@ -146,7 +146,19 @@ case "$1 $2" in
 
   "service list")
     for n in roon spotify airplay upnp hqplayer pggb; do u=$(svc_units $n | awk '{print $NF}'); echo "$n	$(systemctl is-enabled $u 2>/dev/null)	$(systemctl is-active $u 2>/dev/null)"; done ;;
-  "service on")  u=$(svc_units "$3") || exit 2; safe_vol; systemctl enable --now $u >/dev/null 2>&1; safe_vol; echo ok ;;
+  "service on")  u=$(svc_units "$3") || exit 2
+    # release image: vendor endpoints are downloaded from the vendor the first time they are switched on
+    E=/usr/local/share/zm2-linux/endpoints
+    case "$3" in
+      roon) need=/opt/RoonBridge/start.sh; inst=roon.sh ;; spotify) need=/opt/soloist/soloist; inst=spotify.sh ;;
+      hqplayer) need=/usr/sbin/networkaudiod; inst=hqplayer-naa.sh ;; pggb) need=/usr/bin/pggb-audio-link; inst=pggb.sh ;;
+      *) need=; inst= ;;
+    esac
+    if [ -n "$need" ] && [ ! -e "$need" ] && [ -x "$E/$inst" ]; then
+      "$E/$inst" > /var/log/zm2-install-$3.log 2>&1 || { echo "install failed, see /var/log/zm2-install-$3.log"; exit 1; }
+    fi
+    safe_vol; systemctl enable --now $u >/dev/null 2>&1; safe_vol
+    if [ "$3" = spotify ] && ! grep -q "^SOLOIST_API_KEY=." /etc/soloist/env 2>/dev/null; then echo "needs your Soloist API key (see README)"; else echo ok; fi ;;
   "service off") u=$(svc_units "$3") || exit 2; systemctl disable --now $u >/dev/null 2>&1; safe_vol; echo ok ;;
 
   "power get") echo "$(cat /etc/zm2/power_mode 2>/dev/null || echo battery) online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null) dc=$(cat $CH/zm2_direct_dc 2>/dev/null) care=$(cat $CH/care_mode 2>/dev/null)" ;;

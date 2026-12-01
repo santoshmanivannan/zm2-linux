@@ -4,7 +4,7 @@ A streaming-first Linux OS for the Sony NW-WM1ZM2, built to dual boot next to So
 
 It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPlay 2, UPnP, HQPlayer NAA, PGGB-Audio-Link) with a bit-perfect path to the DAC, native DSD, Sony's own DSEE Ultimate for lossy streams, and a Direct DC power mode.
 
-> **Status: unmaintained.** This is a snapshot of a build that works on my unit, published for tinkerers who want to take it further. There is no support, no update schedule and no installer that does everything for you. Expect to need Linux, kernel and Android bootloader experience.
+> **Status: unmaintained.** This is a snapshot of a build that works on my unit, published for tinkerers who want to take it further. There is no support and no update schedule. A ready-made card image is on the Releases page (ZM2 only); you still need an unlocked bootloader and fastboot.
 
 > **Not affiliated with or endorsed by Sony.** Sony, Walkman, DSEE, DSEE Ultimate and S-Master are trademarks of Sony Group Corporation, used here only to describe compatibility. No Sony software is included in this repository.
 
@@ -23,6 +23,7 @@ It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPl
 - [Optimizations](#optimizations)
 - [What is and is not in this repo](#what-is-and-is-not-in-this-repo)
 - [Repository layout](#repository-layout)
+- [Install from the release image](#install-from-the-release-image)
 - [Building and installing](#building-and-installing)
 - [Recovery](#recovery)
 - [Known limits](#known-limits)
@@ -145,9 +146,39 @@ docs/          engineering log (measurements, bugs and fixes), DSEE interface no
 screenshots/
 ```
 
+## Install from the release image
+
+For the **NW-WM1ZM2 only**. It is untested on the NW-WM1AM2: the AM2 has different hardware and the kernel and DAC setup here were only built and checked on a ZM2. Do not flash it on an AM2 unless you know how to recover.
+
+You need:
+- An unlocked bootloader and working `fastboot` on your computer.
+- A microSD card of 8 GB or more (everything on it is erased).
+- A Wi-Fi network for first-time setup. A phone hotspot works. Hidden networks are not supported in the setup picker.
+
+Files on the [Releases](../../releases) page: `zm2-linux-card.img.xz`, `boot.img`, `SHA256SUMS`.
+
+1. Check the downloads: `shasum -a 256 -c SHA256SUMS`.
+2. Write `zm2-linux-card.img.xz` to the microSD card with [balenaEtcher](https://etcher.balena.io/) (it reads `.xz` directly).
+3. Put the card in the player.
+4. Boot the player into fastboot (from Android: `adb reboot bootloader`) and run:
+   ```
+   fastboot flash boot_b boot.img
+   fastboot set_active b
+   fastboot reboot
+   ```
+5. First boot shows a setup screen for about two minutes. It grows the card and copies Sony's firmware, DAC tables and DSEE files from **your own player's** Android partitions. Nothing is changed on the Android side.
+6. The Wi-Fi picker opens. Join your network.
+7. Turn on the services you want in Settings. Roon Bridge, HQPlayer NAA, PGGB-Audio-Link and Spotify (Soloist) download from their makers the first time you turn them on. Spotify needs your own Soloist API key.
+
+Notes:
+- Slot A (Sony Android) is left alone. `fastboot set_active a` goes back to Android at any time.
+- A Sony firmware update can overwrite `boot_b`. Flash `boot.img` again afterwards.
+- There is no password login. Root shell for recovery is on the USB link only (`telnet 172.16.42.1`). Add your own SSH key from that shell: `/usr/local/share/zm2-linux/system/ssh-setup.sh "<your public key>"`.
+- Untested on AM2, unmaintained, no support. Use at your own risk.
+
 ## Building and installing
 
-This is an outline, not a one-command installer. The scripts were assembled from a working, hand-built player and **have not been tested on a clean install yet**. Read each one before running it.
+This is an outline, not a one-command installer. The scripts were assembled from a working, hand-built player and were checked by building the release image and installing it on a clean card. Read each one before running it.
 
 1. **Unlock and prepare.** The bootloader must be unlocked (fastboot). Back up the whole device first.
 2. **Kernel and modules.** Unpack Sony's WM1ZM2 kernel source, apply `kernel/patches`, build with `kernel/config`, build `modules/`, pack with `kernel/mkbootimg_v3.py` and the initramfs (see `kernel/README.md`, `initramfs/README.md`, `modules/README.md`).

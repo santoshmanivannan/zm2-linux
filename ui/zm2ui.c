@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "0.7.9"
+#define VERSION "0.8.0"
 
 /* Fonts: Montserrat (built with Latin-1, Latin Extended, Cyrillic and typographic punctuation), falling back to
  * DejaVu Sans for the rest (Greek, symbols); Chinese/Japanese/Korean from WenQuanYi Zen Hei if installed). */
@@ -965,11 +965,37 @@ static void build_all(void) {
 }
 
 /* ===================== periodic UI update ===================== */
+/* First-time setup (release image): show zm2-firstboot's progress over everything, then offer Wi-Fi once */
+static lv_obj_t *setup_box, *setup_lbl; static int wifi_prompted;
+static void setup_tick(uint32_t now) {
+    static uint32_t last; if (now - last < 1000) return; last = now;
+    char b[256]; int n = read_file("/run/zm2/setup", b, sizeof b);
+    if (n > 0) {
+        while (n > 0 && (b[n - 1] == '\n' || b[n - 1] == ' ')) b[--n] = 0;
+        if (!setup_box) {
+            setup_box = lv_obj_create(lv_layer_top()); lv_obj_set_size(setup_box, 720, 1280); lv_obj_set_style_bg_color(setup_box, T.bg, 0);
+            lv_obj_set_style_bg_opa(setup_box, LV_OPA_COVER, 0); lv_obj_set_style_border_width(setup_box, 0, 0); lv_obj_remove_flag(setup_box, LV_OBJ_FLAG_SCROLLABLE);
+            lv_obj_t *t = label(setup_box, &FM36, T.accent, "zm2-linux"); lv_obj_align(t, LV_ALIGN_CENTER, 0, -140);
+            setup_lbl = label(setup_box, &FM28, T.fg, ""); lv_obj_set_width(setup_lbl, 600); lv_label_set_long_mode(setup_lbl, LV_LABEL_LONG_WRAP);
+            lv_obj_set_style_text_align(setup_lbl, LV_TEXT_ALIGN_CENTER, 0); lv_obj_align(setup_lbl, LV_ALIGN_CENTER, 0, 0);
+        }
+        lv_label_set_text(setup_lbl, b);
+        return;
+    }
+    if (setup_box) { lv_obj_delete(setup_box); setup_box = NULL; }
+    /* first boot with no saved network: open the Wi-Fi picker once */
+    if (!wifi_prompted && now > 20000 && access("/var/lib/zm2/firstboot-done", F_OK) == 0 && access("/var/lib/zm2/wifi-prompted", F_OK) != 0) {
+        char w[4096]; int m = read_file("/etc/wpa_supplicant/wpa_supplicant-wlan0.conf", w, sizeof w);
+        wifi_prompted = 1; write_file("/var/lib/zm2/wifi-prompted", "1\n");
+        if (m <= 0 || !strstr(w, "network=")) wifi_open_cb(NULL);
+    }
+}
 static void ui_tick(lv_timer_t *tm) {
     (void)tm; poll_keys();
     uint32_t now = now_ms();
     if (!screen_off && sleep_after > 0 && lv_display_get_inactive_time(NULL) > (uint32_t)sleep_after * 1000 && !pw_dialog) screen_set(0);
     if (screen_off) return;
+    setup_tick(now);
     if (!lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN) && now > overlay_until) lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
 
     pthread_mutex_lock(&JM); int have = result_ready; job_t r; if (have) { r = result; result_ready = 0; } pthread_mutex_unlock(&JM);

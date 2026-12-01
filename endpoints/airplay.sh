@@ -10,5 +10,5 @@ cd /usr/local/src && rm -rf nqptp && git clone -q --depth 1 https://github.com/m
 cd /usr/local/src && rm -rf shairport-sync && git clone -q --depth 1 https://github.com/mikebrady/shairport-sync.git && cd shairport-sync \
   && autoreconf -fi && ./configure --sysconfdir=/etc --with-alsa --with-soxr --with-avahi --with-ssl=openssl --with-airplay-2 \
      --with-metadata --with-dbus-interface --with-systemd-startup && make -j3 && make install
-install -m644 "$(dirname "$0")/../system/etc/shairport-sync.conf" /etc/
+install -m644 "${ZM2_REPO:-$(dirname "$0")/..}/system/etc/shairport-sync.conf" /etc/
 systemctl daemon-reload; systemctl enable --now nqptp shairport-sync zm2-airmeta

@@ -1,6 +1,6 @@
 [Unit]
 Description=ZM2 on-screen UI
-After=zm2-touch.service zm2-audio.service systemd-user-sessions.service
+After=zm2-touch.service
 Conflicts=getty@tty1.service
 [Service]
 ExecStartPre=-/bin/sh -c 'for v in /sys/class/vtconsole/vtcon*/bind; do grep -q "frame buffer" $(dirname $v)/name && echo 0 > $v; done; echo 0 > /sys/class/graphics/fbcon/cursor_blink'

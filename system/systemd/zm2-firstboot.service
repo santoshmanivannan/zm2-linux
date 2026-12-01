@@ -1,0 +1,14 @@
+[Unit]
+Description=ZM2 first-time setup (expand card, copy Sony files from this player's Android side)
+ConditionPathExists=!/var/lib/zm2/firstboot-done
+After=local-fs.target systemd-udevd.service
+Before=zm2-wlan.service zm2-audio.service zm2-dsp.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/zm2/zm2-firstboot
+TimeoutStartSec=30min
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

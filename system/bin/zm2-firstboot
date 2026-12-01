@@ -1,0 +1,41 @@
+#!/bin/sh
+# zm2-firstboot: one-time setup of a fresh release card. Status for the UI in /run/zm2/setup.
+#  1. grow the card's partition and file system to the full card
+#  2. copy, from this player's own Android partitions: Wi-Fi/DAC/FPGA firmware, Sony's DAC tables,
+#     and the read-only images the DSEE sandbox needs (nothing leaves the device)
+#  3. new SSH host keys and machine id
+DONE=/var/lib/zm2/firstboot-done; S=/run/zm2/setup; R=/usr/local/share/zm2-linux
+[ -e $DONE ] && exit 0
+mkdir -p /run/zm2 /var/lib/zm2
+say(){ echo "$*" > $S; echo "zm2-firstboot: $*" > /dev/kmsg; echo "$(date +%T) $*" >> /var/lib/zm2/firstboot.log; }
+fail(){ say "Setup problem: $* (see journalctl -u zm2-firstboot). The player still works without DSEE."; sleep 20; rm -f $S; exit 0; }
+
+say "First-time setup 1/3: expanding the card"
+DEV=/dev/mmcblk1
+if [ -b ${DEV}p1 ]; then
+  echo ", +" | sfdisk --no-reread -N 1 $DEV >/dev/null 2>&1 || true
+  resizepart $DEV 1 $(( $(cat /sys/block/mmcblk1/size) - $(cat /sys/block/mmcblk1/mmcblk1p1/start) )) 2>/dev/null || partx -u $DEV 2>/dev/null || true
+  resize2fs ${DEV}p1 >/dev/null 2>&1 || true
+fi
+
+say "First-time setup 2/3: copying Sony's files from this player's Android side (a few minutes)"
+A=/root/android; mkdir -p $A/rt
+ZM2_ANDROID=$A sh $R/dsee/sandbox/assemble.sh || fail "could not read the Android partitions"
+for n in system vendor; do [ -s $A/${n}_a.img ] || fail "${n}_a not found"; done
+mkdir -p /mnt/zm2s /mnt/zm2v
+mount -o loop,ro $A/system_a.img /mnt/zm2s && mount -o loop,ro $A/vendor_a.img /mnt/zm2v || fail "could not mount the Android images"
+APEX=$(find /mnt/zm2s -name 'com.android.runtime*.apex' | head -1)
+[ -n "$APEX" ] && unzip -p "$APEX" apex_payload.img > $A/rt/apex_payload.img
+mkdir -p /lib/firmware /usr/share/audio_dac
+cp -a /mnt/zm2v/firmware/. /lib/firmware/ 2>/dev/null
+for t in ov_1298.tbl ov_dsd_1298.tbl tc_1298.tbl; do f=$(find /mnt/zm2v -name $t | head -1); [ -n "$f" ] && cp "$f" /usr/share/audio_dac/; done
+umount /mnt/zm2s /mnt/zm2v
+install -m755 $R/dsee/sandbox/sandbox-up.sh $R/dsee/sandbox/run-android $A/
+$A/sandbox-up.sh >/dev/null 2>&1 || true
+[ -e /usr/share/audio_dac/ov_1298.tbl ] || fail "DAC tables not found"
+
+say "First-time setup 3/3: finishing"
+rm -f /etc/ssh/ssh_host_*; ssh-keygen -A >/dev/null 2>&1 || true
+[ -s /etc/machine-id ] || systemd-machine-id-setup >/dev/null 2>&1 || true
+touch $DONE; sync
+say "Setup done"; sleep 3; rm -f $S
