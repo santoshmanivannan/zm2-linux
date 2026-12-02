@@ -10,7 +10,12 @@ while true; do
     echo 'zm2-usb-watch: port is host, swapping to device' > /dev/kmsg
     echo device > $P/data_role 2>/dev/null; sleep 2; echo sink > $P/power_role 2>/dev/null; sleep 3
   fi
-  U=$(cat $G/UDC 2>/dev/null); [ -n "$U" ] || U=$(ls /sys/class/udc | grep -v dummy | head -1)
+  R=$(ls /sys/class/udc | grep -v dummy | head -1); U=$(cat $G/UDC 2>/dev/null)
+  if [ -n "$R" ] && [ "$U" != "$R" ]; then
+    echo "zm2-usb-watch: gadget on '${U:-none}', moving it to $R" > /dev/kmsg
+    echo '' > $G/UDC 2>/dev/null; sleep 1; echo $R > $G/UDC; sleep 3
+    ip link set usb0 up; ip addr replace 172.16.42.1/24 dev usb0; U=$R
+  fi
   st=$(cat /sys/class/udc/$U/state 2>/dev/null); vb=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null)
   if [ "$vb" = 1 ] && [ "$st" != configured ]; then
     n=$((n+1))

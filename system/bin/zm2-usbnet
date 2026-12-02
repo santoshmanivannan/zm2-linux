@@ -12,8 +12,12 @@ if [ ! -d $G ]; then
   echo "WM1ZM2-Linux" > strings/0x409/product; echo zm2 > strings/0x409/serialnumber
   echo ECM > configs/c.1/strings/0x409/configuration
   ln -s functions/ecm.usb0 configs/c.1/
-  ls /sys/class/udc | head -1 > UDC
 fi
+# bind to the real USB controller, never dummy_udc (dwc3 can appear a few seconds after us;
+# on dummy_udc the port stays "not attached" and the charger drops to USB-suspend current)
+cd $G
+for i in $(seq 1 30); do U=$(ls /sys/class/udc | grep -v dummy | head -1); [ -n "$U" ] && break; sleep 1; done
+if [ -n "$U" ] && [ "$(cat UDC 2>/dev/null)" != "$U" ]; then echo '' > UDC 2>/dev/null; echo $U > UDC; fi
 for i in $(seq 1 10); do [ -e /sys/class/net/usb0 ] && break; sleep 1; done
 ip link set usb0 up; ip addr replace 172.16.42.1/24 dev usb0
 mkdir -p /run/zm2; printf 'start 172.16.42.2\nend 172.16.42.2\ninterface usb0\noption subnet 255.255.255.0\nlease_file /run/zm2/udhcpd.leases\n' > /run/zm2/udhcpd.conf
