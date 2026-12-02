@@ -20,6 +20,7 @@ for f in system/bin/*; do install -m755 "$f" $L/; done
 for f in ui/zm2-ui ui/zm2-bootanim engine/zm2-dsp system/zm2-batd system/zm2-slot; do [ -f "$f" ] && install -m755 "$f" $L/ || echo "missing $f (build it first)"; done
 [ -f system/zm2-novol.so ] && install -m644 system/zm2-novol.so $L/
 install -m755 tools/zm2-shot.py /usr/local/bin/zm2-shot
+install -d /usr/local/share/zm2-web; install -m644 web/zm2-web.py web/index.html /usr/local/share/zm2-web/
 ln -sf $L/zm2ctl /usr/local/bin/zm2ctl; ln -sf $L/zm2-wifi /usr/local/bin/zm2-wifi; ln -sf $L/zm2-android /usr/local/bin/zm2-android
 
 echo "== configuration"
@@ -35,7 +36,7 @@ install -m644 system/etc/systemd/network/* /etc/systemd/network/
 echo "== services"
 cp -r system/systemd/* /etc/systemd/system/
 systemctl daemon-reload
-for u in system/systemd/zm2-*.service; do systemctl enable "$(basename $u)" || true; done
+for u in system/systemd/zm2-*.service; do case "$u" in *zm2-web*) continue ;; esac; systemctl enable "$(basename $u)" || true; done   # web control stays off until switched on in Settings
 systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon wpa_supplicant@wlan0 || true
 
 cat <<'M'

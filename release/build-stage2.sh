@@ -48,6 +48,7 @@ cp -a /usr/local/lib/zm2/wlan.ko $L/; cp -a /usr/local/lib/zm2/touch $L/
 mkdir -p $RF/lib/modules; cp -a /lib/modules/$(uname -r) $RF/lib/modules/   # kernel module tree for this kernel build (GPL)
 ln -sf /bin/busybox $L/busybox
 install -m755 $S/repo/tools/zm2-shot.py $RF/usr/local/bin/zm2-shot
+mkdir -p $RF/usr/local/share/zm2-web; install -m644 $S/repo/web/zm2-web.py $S/repo/web/index.html $RF/usr/local/share/zm2-web/   # web control, off by default
 for b in zm2ctl zm2-wifi zm2-android zm2-part zm2-slot; do ln -sf /usr/local/lib/zm2/$b $RF/usr/local/bin/$b; done
 
 echo "== configuration"
@@ -71,7 +72,7 @@ cp $S/repo/system/systemd/roonbridge.service $S/repo/system/systemd/soloist.serv
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > $RF/etc/ssh/sshd_config.d/zm2.conf
 
 echo "== services"
-for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$'); do C systemctl enable $u >/dev/null 2>&1 || echo "enable $u failed"; done
+for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$' | grep -v '^zm2-web'); do C systemctl enable $u >/dev/null 2>&1 || echo "enable $u failed"; done
 C systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon ssh nqptp shairport-sync wpa_supplicant@wlan0 >/dev/null 2>&1 || true
 C systemctl disable mpd upmpdcli zm2-bootanim >/dev/null 2>&1 || true   # boot animation needs the player's own animation file
 C systemctl set-default multi-user.target >/dev/null
@@ -80,7 +81,7 @@ ln -sf /run/systemd/resolve/stub-resolv.conf $RF/etc/resolv.conf
 echo "== scrub"
 C apt-get clean
 for f in $RF/etc/ssh/ssh_host_*; do [ -e "$f" ] && rm -f "$f"; done
-: > $RF/etc/machine-id; rm -f $RF/var/lib/dbus/machine-id $RF/root/.bash_history
+rm -f $RF/etc/zm2/web-pin $RF/var/lib/zm2/web-tokens; : > $RF/etc/machine-id; rm -f $RF/var/lib/dbus/machine-id $RF/root/.bash_history
 find $RF/var/lib/zm2 $RF/tmp $RF/var/tmp -mindepth 1 -delete 2>/dev/null || true
 find $RF/var/log -type f -exec truncate -s 0 {} \;
 C passwd -l root >/dev/null

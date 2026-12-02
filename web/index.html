@@ -1,0 +1,206 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0e0d0b">
+<title>ZM2</title>
+<style>
+:root{--bg:#0e0d0b;--panel:#1a1814;--line:#2c2924;--fg:#efe9dd;--dim:#9a9284;--accent:#c9a45c;--good:#7fb77e;--warn:#d9925b}
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;background:var(--bg);color:var(--fg);font:16px/1.4 -apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif}
+main{max-width:560px;margin:0 auto;padding:16px 16px 96px}
+h2{font-size:13px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--dim);margin:28px 4px 10px}
+.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;padding:14px 16px;margin-bottom:10px}
+.row{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px}
+.row+.row{border-top:1px solid var(--line)}
+.sub{color:var(--dim);font-size:13px}
+button,select,input{font:inherit;color:var(--fg);background:#24211c;border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+button{cursor:pointer}button:active{transform:scale(.97)}
+button.on{background:var(--accent);color:#1a1408;border-color:var(--accent);font-weight:600}
+select{max-width:60%}
+.row input{min-width:0}
+input[type=range]{width:100%;accent-color:var(--accent);padding:0;background:none;border:0}
+.seg{display:flex;gap:6px}.seg button{flex:1;padding:10px 6px}
+.sw{position:relative;width:52px;height:30px;flex:none}.sw input{display:none}
+.sw span{position:absolute;inset:0;border-radius:15px;background:#3a362f;transition:.2s}
+.sw span:after{content:"";position:absolute;left:3px;top:3px;width:24px;height:24px;border-radius:50%;background:#e9e3d6;transition:.2s}
+.sw input:checked+span{background:var(--accent)}.sw input:checked+span:after{left:25px}
+nav{position:fixed;left:0;right:0;bottom:0;display:flex;background:rgba(14,13,11,.96);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;background:none;border:0;border-radius:0;padding:14px 0;color:var(--dim);font-size:13px}
+nav button.cur{color:var(--accent)}
+.np{display:flex;flex-direction:column;align-items:center;text-align:center}
+.cover{width:min(78vw,320px);aspect-ratio:1;border-radius:18px;background:var(--panel) center/cover no-repeat;border:1px solid var(--line);margin:8px 0 18px}
+.title{font-size:22px;font-weight:600;margin:0}.artist{color:var(--dim);margin:4px 0 0}
+.chip{display:inline-block;border:1px solid var(--dim);color:var(--dim);border-radius:999px;padding:3px 10px;font-size:12px;letter-spacing:.06em;margin-top:12px}
+.chip.good{border-color:var(--good);color:var(--good)}
+.tx{display:flex;gap:18px;justify-content:center;margin:20px 0 8px}
+.tx button{width:64px;height:64px;border-radius:50%;font-size:22px;padding:0}
+.tx .pp{width:76px;height:76px;background:var(--accent);color:#1a1408;border:0}
+.vol{display:flex;align-items:center;gap:12px;width:100%}.vol b{min-width:34px;text-align:right}
+#login{max-width:340px;margin:18vh auto 0;text-align:center}
+#login input{width:100%;text-align:center;font-size:28px;letter-spacing:.3em;margin:16px 0}
+#login button{width:100%}
+.err{color:var(--warn);min-height:20px}
+.hide{display:none!important}
+#toast{position:fixed;left:50%;bottom:84px;transform:translateX(-50%);background:var(--panel);border:1px solid var(--accent);border-radius:12px;padding:10px 16px;opacity:0;transition:.25s;pointer-events:none;max-width:90vw}
+#toast.show{opacity:1}
+.danger{color:var(--warn)}
+.wl button{width:100%;text-align:left;margin-top:6px;display:flex;justify-content:space-between}
+code{font-size:12px;color:var(--dim)}
+</style>
+</head>
+<body>
+<div id="login" class="hide">
+  <h1 style="color:var(--accent);font-weight:600">ZM2</h1>
+  <p class="sub">Enter the PIN shown on the player under Settings &gt; Web control.</p>
+  <input id="pin" inputmode="numeric" autocomplete="one-time-code" maxlength="6" placeholder="------">
+  <button class="on" onclick="login()">Connect</button>
+  <p class="err" id="lerr"></p>
+</div>
+
+<main id="app" class="hide">
+  <!-- NOW -->
+  <section id="t-now">
+    <div class="np">
+      <div class="cover" id="cover"></div>
+      <p class="title" id="title">Nothing playing</p>
+      <p class="artist" id="artist"></p>
+      <p class="sub" id="fmt"></p>
+      <span class="chip" id="chip">IDLE</span>
+      <div class="tx">
+        <button onclick="d('prev')" aria-label="Previous">&#9198;</button>
+        <button class="pp" id="pp" onclick="d('toggle')" aria-label="Play or pause">&#9654;</button>
+        <button onclick="d('next')" aria-label="Next">&#9197;</button>
+      </div>
+      <p class="sub" id="txnote"></p>
+      <div class="card vol" style="margin-top:12px">
+        <span>&#128264;</span><input type="range" id="vol" min="0" max="120" step="1"><b id="volv">-</b>
+      </div>
+      <p class="sub" id="dev"></p>
+    </div>
+  </section>
+
+  <!-- SOURCES -->
+  <section id="t-src" class="hide">
+    <h2>Endpoints</h2>
+    <div class="card" id="svcs"></div>
+    <p class="sub">Roon Bridge, HQPlayer NAA, PGGB and Spotify download from their makers the first time you turn them on. That can take a minute.</p>
+    <h2>Spotify (Soloist)</h2>
+    <div class="card">
+      <div class="row"><span>API key</span><span class="sub" id="skey">-</span></div>
+      <div class="row"><input id="skeyin" placeholder="Paste your Soloist API key" style="flex:1" autocomplete="off"><button onclick="setKey()">Save</button></div>
+    </div>
+  </section>
+
+  <!-- SOUND -->
+  <section id="t-snd" class="hide">
+    <h2>Signal path</h2>
+    <div class="card"><div class="row"><span id="engine">-</span></div><div class="row"><code id="stats"></code></div></div>
+    <h2>DSEE Ultimate</h2>
+    <div class="card">
+      <div class="row"><span>DSEE Ultimate<br><span class="sub">44.1/48 kHz from the sources below</span></span><label class="sw"><input type="checkbox" id="dsee" onchange="dsp('dsee',this.checked?1:0)"><span></span></label></div>
+      <div id="hints"></div>
+      <div class="row"><span>Output rate</span><select id="dsee_mult" onchange="dsp('dsee_mult',this.value)"><option value="2">2x (88.2/96)</option><option value="4">4x (176.4/192)</option></select></div>
+      <div class="row"><span>Dynamic range stage</span><label class="sw"><input type="checkbox" id="dsee_drx" onchange="dsp('dsee_drx',this.checked?1:0)"><span></span></label></div>
+      <p class="sub">Lossless leaves what you can hear almost untouched. Lossy and Fun rebuild more treble but change the sound more. Fun also processes hi-res.</p>
+    </div>
+    <h2>Through the DSP engine</h2>
+    <div class="card" id="routes"></div>
+    <h2>DSP</h2>
+    <div class="card">
+      <div class="row"><span>Output</span><select id="output" onchange="dsp('output',this.value)"><option value="dev0">Direct (DEV0)</option><option value="dev3">DSD Remaster</option></select></div>
+      <div class="row"><span>Upsample</span><select id="upsample" onchange="dsp('upsample',this.value)"><option value="1">Off</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select></div>
+      <div class="row"><span>EQ</span><select id="eq" onchange="act('eq',this.value)"></select></div>
+      <div class="row"><input id="aq" placeholder="AutoEQ headphone, e.g. Sony IER-Z1R" style="flex:1"><button onclick="autoeq()">Find</button></div>
+      <div class="row"><span>Crossfeed</span><select id="crossfeed" onchange="dsp('crossfeed',this.value)"><option value="0">Off</option><option value="1">Light</option><option value="2">Medium</option><option value="3">Strong</option></select></div>
+      <div class="row"><span>Tube</span><select id="tube" onchange="dsp('tube',this.value)"><option value="off">Off</option><option value="warm">Warm</option><option value="triode">Triode</option><option value="pentode">Pentode</option></select></div>
+    </div>
+    <h2>Volume limit</h2>
+    <div class="card vol"><input type="range" id="limit" min="20" max="120" step="1"><b id="limitv">-</b></div>
+  </section>
+
+  <!-- SYSTEM -->
+  <section id="t-sys" class="hide">
+    <h2>Power</h2>
+    <div class="card">
+      <div class="seg" id="power"><button data-v="battery">Battery</button><button data-v="care">Care</button><button data-v="directdc">Direct DC</button></div>
+      <p class="sub" id="bat"></p>
+      <div class="row"><span>Charge light</span><div class="seg" id="led" style="width:50%"><button data-v="auto">Auto</button><button data-v="off">Off</button></div></div>
+      <div class="row"><span>Quiet mode<br><span class="sub">Audio gets its own CPU core</span></span><label class="sw"><input type="checkbox" id="quiet" onchange="act('quiet',this.checked?'on':'off')"><span></span></label></div>
+    </div>
+    <h2>Wi-Fi</h2>
+    <div class="card">
+      <div class="row"><span id="wifi">-</span><button onclick="scan()">Change</button></div>
+      <div id="wl" class="wl"></div>
+    </div>
+    <h2>System</h2>
+    <div class="card">
+      <div class="row"><button onclick="sys('reboot','Restart the player?')">Restart</button><button onclick="sys('android','Restart into Sony’s Android?')">Switch to Android</button><button class="danger" onclick="sys('poweroff','Power off? You will need the power button to turn it back on.')">Power off</button></div>
+    </div>
+    <p class="sub">To unpair every browser, turn Web control off and on again on the player, or run <code>zm2ctl web pin</code>.</p>
+  </section>
+</main>
+
+<nav id="nav" class="hide">
+  <button class="cur" data-t="now">Now playing</button><button data-t="src">Sources</button><button data-t="snd">Sound</button><button data-t="sys">System</button>
+</nav>
+<div id="toast"></div>
+
+<script>
+const $=id=>document.getElementById(id); let S=null, coverSeq=-1, dragging={vol:0,limit:0}, timer=null;
+const NAMES={roon:'Roon Bridge',spotify:'Spotify',airplay:'AirPlay',upnp:'UPnP',hqplayer:'HQPlayer NAA',pggb:'PGGB'};
+const HINTS=[['lossless','Lossless'],['lossy','Lossy'],['aac','AAC 256'],['mp3','MP3'],['fun','Fun']];
+function toast(t){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2600)}
+async function api(path,body){
+  const r=await fetch(path,body?{method:'POST',headers:{'Content-Type':'application/json','X-ZM2':'1'},body:JSON.stringify(body)}:{});
+  if(r.status==401&&path!='/api/login'){show(false);throw 'login'} return r.json();
+}
+async function act(a,v){try{const r=await api('/api/do',{a,v});if(!r.ok)toast(r.err||'Not done');else if(r.job)toast('Working on it...');setTimeout(poll,400);return r}catch(e){}}
+const d=a=>act(a); const dsp=(key,v)=>act('dsp',{key,v:String(v)});
+function show(ok){$('login').classList.toggle('hide',ok);$('app').classList.toggle('hide',!ok);$('nav').classList.toggle('hide',!ok);if(ok)start();else{clearInterval(timer);timer=null}}
+async function login(){$('lerr').textContent='';try{const r=await api('/api/login',{pin:$('pin').value});if(r.ok)show(true);else $('lerr').textContent=r.err||'Wrong PIN'}catch(e){$('lerr').textContent='Could not reach the player'}}
+$('pin').addEventListener('keydown',e=>{if(e.key==='Enter')login()});
+document.querySelectorAll('nav button').forEach(b=>b.onclick=()=>{document.querySelectorAll('nav button').forEach(x=>x.classList.toggle('cur',x===b));['now','src','snd','sys'].forEach(t=>$('t-'+t).classList.toggle('hide',t!==b.dataset.t));window.scrollTo(0,0)});
+function seg(id,val,fn){$(id).querySelectorAll('button').forEach(b=>{b.classList.toggle('on',b.dataset.v===val);b.onclick=()=>fn(b.dataset.v)})}
+function setSel(id,v){const e=$(id);if(document.activeElement!==e&&e.value!==String(v))e.value=String(v)}
+function setChk(id,v){const e=$(id);if(e.checked!==!!v)e.checked=!!v}
+function slider(id,key,label){const e=$(id);e.addEventListener('input',()=>{dragging[key]=1;$(label).textContent=e.value});e.addEventListener('change',()=>{act(key,+e.value);setTimeout(()=>dragging[key]=0,1500)})}
+slider('vol','vol','volv'); slider('limit','limit','limitv');
+function render(s){
+  S=s; const n=s.now;
+  $('title').textContent=n.title||n.source||'Nothing playing'; $('artist').textContent=[n.artist,n.album].filter(Boolean).join(' · ');
+  $('fmt').textContent=[n.source,n.format].filter(Boolean).join('  |  ');
+  $('chip').textContent=n.chip; $('chip').classList.toggle('good',['BIT-PERFECT','NATIVE DSD','DIRECT'].includes(n.chip));
+  $('pp').innerHTML=n.playing?'&#10074;&#10074;':'&#9654;';
+  $('txnote').textContent=/PGGB/i.test(n.source)?'Use PGGB’s own app to control playback.':'';
+  if(n.cover!==coverSeq){coverSeq=n.cover;$('cover').style.backgroundImage=n.cover===null?'':'url(/api/cover?s='+n.cover+')'}
+  if(!dragging.vol){$('vol').max=n.limit;$('vol').value=n.vol;$('volv').textContent=n.vol}
+  if(!dragging.limit){$('limit').value=n.limit;$('limitv').textContent=n.limit}
+  const dv=s.device; $('dev').textContent=(dv.jack&&dv.jack!=='none'?dv.jack+' mm  ·  ':'')+'Battery '+dv.battery+'%'+(dv.online?' · USB power':'');
+  $('bat').textContent='Battery '+dv.battery+'%, '+(dv.batst||'').toLowerCase()+(dv.online?', USB power connected':'');
+  seg('power',dv.power,v=>act('power',v)); seg('led',dv.led,v=>act('led',v)); setChk('quiet',dv.quiet==='on');
+  $('wifi').textContent=dv.ssid?dv.ssid+'  ('+dv.ip+')':'Not connected';
+  $('svcs').innerHTML=s.services.map(x=>`<div class="row"><span>${NAMES[x.name]}<br><span class="sub">${x.active?(n.source&&n.source.toLowerCase().startsWith(x.name.slice(0,4))?'Playing':'Ready'):'Off'}</span></span><label class="sw"><input type="checkbox" ${x.enabled?'checked':''} onchange="act('service',{name:'${x.name}',on:this.checked})"><span></span></label></div>`).join('');
+  $('skey').textContent=s.spotify_key?'Set':'Not set';
+  const p=s.dsp; setChk('dsee',p.dsee); setChk('dsee_drx',p.dsee_drx); setSel('dsee_mult',p.dsee_mult);
+  if(!$('hints').dataset.ok){$('hints').dataset.ok=1;$('hints').innerHTML=['spotify','airplay','upnp'].map(k=>`<div class="row"><span>${NAMES[k]} is</span><select id="h_${k}" onchange="dsp('hint_${k}',this.value)">${HINTS.map(h=>`<option value="${h[0]}">${h[1]}</option>`).join('')}</select></div>`).join('');
+    $('routes').innerHTML=['spotify','airplay','upnp'].map(k=>`<div class="row"><span>${NAMES[k]}</span><label class="sw"><input type="checkbox" id="r_${k}" onchange="act('route',{src:'${k}',v:this.checked?'dsp':'pure'})"><span></span></label></div>`).join('')+'<p class="sub">Off = bit-perfect straight to the S-Master. Roon, HQPlayer and PGGB are always bit-perfect.</p>'}
+  ['spotify','airplay','upnp'].forEach(k=>{setSel('h_'+k,p.hints[k]);setChk('r_'+k,p.routes[k]==='dsp')});
+  setSel('output',p.output); setSel('upsample',p.upsample); setSel('crossfeed',p.crossfeed); setSel('tube',p.tube);
+  const eq=$('eq'), want=['off',...p.eqs].join('|'); if(eq.dataset.l!==want){eq.dataset.l=want;eq.innerHTML='<option value="off">Off</option>'+p.eqs.map(x=>`<option>${x.replace(/[<&]/g,'')}</option>`).join('')} setSel('eq',p.eq||'off');
+  $('engine').textContent=p.running?(p.dsee_active?'Engine running with DSEE Ultimate':'Engine running'):'Engine idle';
+  $('stats').textContent=p.stats||'';
+}
+async function poll(){if(document.hidden)return;try{render(await api('/api/state'))}catch(e){}}
+function start(){poll();clearInterval(timer);timer=setInterval(poll,2000)}
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&timer)poll()});
+async function setKey(){const k=$('skeyin').value.trim();if(!k)return;const r=await act('spotify_key',k);if(r&&r.ok){$('skeyin').value='';toast('Saved')}}
+async function autoeq(){const q=$('aq').value.trim();if(q)await act('autoeq',q)}
+async function scan(){$('wl').innerHTML='<p class="sub">Scanning...</p>';try{const l=await api('/api/wifi');$('wl').innerHTML=l.map((w,i)=>`<button data-i="${i}">${w.ssid.replace(/[<&]/g,'')}<span class="sub">${w.secure?'&#128274; ':''}${w.signal} dBm</span></button>`).join('')||'<p class="sub">No networks found</p>';
+  $('wl').querySelectorAll('button').forEach(b=>b.onclick=async()=>{const w=l[b.dataset.i];const pw=w.secure?prompt('Password for '+w.ssid+'\n(The player may move to the new network; reopen this page there.)'):'';if(w.secure&&!pw)return;await act('wifi_connect',{ssid:w.ssid,password:pw||''});$('wl').innerHTML=''})}catch(e){}}
+function sys(v,q){if(confirm(q))act('system',v)}
+api('/api/auth').then(r=>show(r.authed)).catch(()=>show(false));
+</script>
+</body>
+</html>

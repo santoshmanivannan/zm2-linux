@@ -1,0 +1,17 @@
+[Unit]
+Description=ZM2 web control (browser on the same Wi-Fi; off by default, see Settings > Web control)
+After=network.target zm2-ui.service
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/share/zm2-web/zm2-web.py
+Restart=on-failure
+RestartSec=5
+# never compete with audio: cores 0-1 only, lowest priority, bounded memory
+CPUAffinity=0 1
+Nice=19
+IOSchedulingClass=idle
+MemoryMax=96M
+TasksMax=32
+
+[Install]
+WantedBy=multi-user.target

@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "0.8.0"
+#define VERSION "0.9.0"
 
 /* Fonts: Montserrat (built with Latin-1, Latin Extended, Cyrillic and typographic punctuation), falling back to
  * DejaVu Sans for the rest (Greek, symbols); Chinese/Japanese/Korean from WenQuanYi Zen Hei if installed). */
@@ -185,17 +185,31 @@ static void mpd_meta(state_t *t) {
     }
 }
 static volatile int screen_off; static char g_last_src[24];
+static int vol = 40; static int vol_limit(void);
+/* web control (zm2-web): it touches /run/zm2/web-active while a page is open; keep reading metadata then, even with the screen off */
+static int web_active(void) { struct stat st; return !stat("/run/zm2/web-active", &st) && time(NULL) - st.st_mtime < 15; }
+static void publish_now(const state_t *t) {   /* /run/zm2/now for zm2-web: written only when something changed */
+    static char last[2400]; char b[2400];
+    snprintf(b, sizeof b, "source=%s\nplaying=%d\ntitle=%s\nartist=%s\nalbum=%s\ncover_seq=%d\nfmt=%s\nrate=%u\nopen=%d\ndsp=%d\nvol=%d\nlimit=%d\n"
+             "jack=%s\npower=%s\nbattery=%d\nonline=%d\nbatst=%s\nip=%s\nssid=%s\nscreen=%d\n",
+             t->source, t->playing, t->title, t->artist, t->album, t->cover_seq, t->fmt, t->rate, t->open, g_dsp_active, vol, vol_limit(),
+             t->jack, t->power, t->battery, t->online, t->batst, t->ip, t->ssid, !screen_off);
+    if (!strcmp(b, last)) return; snprintf(last, sizeof last, "%s", b);
+    FILE *f = fopen("/run/zm2/now.tmp", "w"); if (!f) return; fputs(b, f); fclose(f); rename("/run/zm2/now.tmp", "/run/zm2/now");
+}
 static void *data_thread(void *arg) {
     (void)arg; unsigned tick = 0; char last_cover[512] = "";
     for (;;) {
-        if (screen_off) { usleep(1000000); continue; }   /* quiet: no polling while the screen is off */
+        int web = web_active();
+        if (screen_off && !web) { usleep(1000000); continue; }   /* quiet: no polling while the screen is off (unless a web page is open) */
+        int live = !screen_off || web;
         state_t t; pthread_mutex_lock(&SM); t = S; pthread_mutex_unlock(&SM);
         char src[24]; detect_source(src, sizeof src);
         if (src[0]) snprintf(g_last_src, sizeof g_last_src, "%s", src);
         else if (g_last_src[0] && strcmp(g_last_src, "Other")) snprintf(src, sizeof src, "%s", g_last_src);   /* paused: keep its title and cover */
         if (strcmp(src, t.source)) { snprintf(t.source, sizeof t.source, "%s", src); t.title[0] = t.artist[0] = t.album[0] = 0; t.cover_url[0] = 0; }
         read_hw_params(&t);
-        if (!screen_off && tick % 3 == 0) {
+        if (live && tick % 3 == 0) {
             if (!strcmp(t.source, "Spotify")) spotify_meta(&t); else if (!strcmp(t.source, "UPnP")) mpd_meta(&t);
             else if (!strcmp(t.source, "Roon")) file_meta(&t, "/run/zm2/meta-roon"); else if (!strcmp(t.source, "AirPlay")) file_meta(&t, "/run/zm2/meta-airplay");
             if (t.cover_url[0] && strcmp(t.cover_url, last_cover)) {
@@ -204,7 +218,7 @@ static void *data_thread(void *arg) {
             }
             if (!t.cover_url[0] && last_cover[0]) { last_cover[0] = 0; unlink(COVER); t.cover_seq++; }
         }
-        if (!screen_off && tick % 6 == 0) {
+        if (live && tick % 6 == 0) {
             char ip[64] = "", ssid[96] = "", st[128] = "";
             run("ip -4 -o addr show wlan0 | awk '{print $4}' | cut -d/ -f1", ip, sizeof ip);
             run("iw dev wlan0 link | sed -n 's/^\\s*SSID: //p'", ssid, sizeof ssid);
@@ -216,7 +230,7 @@ static void *data_thread(void *arg) {
             if (a) snprintf(t.jack, sizeof t.jack, "%s", a); if (b) snprintf(t.power, sizeof t.power, "%s", b);
             if (c) t.battery = atoi(c); if (d) t.online = atoi(d);
         }
-        if (!screen_off && tick % 20 == 0) {
+        if (live && tick % 20 == 0) {
             char b[512]; if (run(CTL " service list", b, sizeof b) == 0) {
                 int i = 0; char *save, *line = strtok_r(b, "\n", &save);
                 while (line && i < 6) { char *n = strtok(line, "\t"), *e = strtok(NULL, "\t"), *s = strtok(NULL, "\t");
@@ -226,7 +240,8 @@ static void *data_thread(void *arg) {
             }
         }
         pthread_mutex_lock(&SM); S = t; pthread_mutex_unlock(&SM);
-        tick++; usleep(500000);
+        publish_now(&t);
+        tick++; usleep(web && screen_off ? 1000000 : 500000);
     }
     return NULL;
 }
@@ -264,7 +279,7 @@ static lv_obj_t *scr_root, *sb_time, *sb_right, *pages[4], *tabs[4], *mini, *min
 static lv_obj_t *pl_bg, *pl_fmt, *pl_chip, *pl_cover, *pl_cover_ph, *pl_title, *pl_artist, *pl_album, *pl_vol_bar, *pl_vol_lbl, *pl_play;
 static lv_obj_t *snd_status, *snd_detail, *src_list, *src_rows[6], *src_sw[6], *src_state[6];
 static lv_obj_t *set_wifi_lbl, *set_info, *set_limit_lbl, *pw_btns[3], *wifi_scr, *wifi_list, *wifi_saved, *wifi_msg, *pw_dialog, *pw_ta, *kb;
-static int cur_tab, vol = 40, bright = 5, sleep_after = 60, last_cover_seq = -1, last_services_seq = -1, cur_power;
+static int cur_tab, bright = 5, sleep_after = 60, last_cover_seq = -1, last_services_seq = -1, cur_power;
 static uint32_t overlay_until; static char pw_ssid[96];
 static const char *SRC_NAMES[6] = {"roon", "spotify", "airplay", "upnp", "hqplayer", "pggb"};
 static const char *SRC_LABEL[6] = {"Roon Bridge", "Spotify Connect", "AirPlay 2", "UPnP / OpenHome", "HQPlayer NAA", "PGGB Audio Link"};
@@ -772,8 +787,11 @@ static void power_cb(lv_event_t *e) {
 }
 static void led_cb(lv_event_t *e) { int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); job_post(JOB_LED, on ? CTL " led set auto" : CTL " led set off"); }
 static void bl_cb(lv_event_t *e) { bright = lv_slider_get_value(lv_event_get_target(e)); char b[8]; snprintf(b, sizeof b, "%d", bright); write_file(BL "/brightness", b); save_setting("brightness", b); }
-static void limit_cb(lv_event_t *e) { int v = lv_slider_get_value(lv_event_get_target(e)); char b[8]; snprintf(b, sizeof b, "%d", v);
-    if (limit_path[0]) write_file(limit_path, b); save_setting("volume_limit", b); lv_label_set_text_fmt(set_limit_lbl, "Volume limit: %d of 120 (apps at 100%% reach this)", v); if (vol > v) set_volume(v); else show_vol(); }
+static lv_obj_t *limit_slider;
+static void apply_limit(int v) { if (v < 20) v = 20; if (v > 120) v = 120; char b[8]; snprintf(b, sizeof b, "%d", v);
+    if (limit_path[0]) write_file(limit_path, b); save_setting("volume_limit", b); lv_label_set_text_fmt(set_limit_lbl, "Volume limit: %d of 120 (apps at 100%% reach this)", v);
+    if (limit_slider && lv_slider_get_value(limit_slider) != v) lv_slider_set_value(limit_slider, v, LV_ANIM_OFF); if (vol > v) set_volume(v); else show_vol(); }
+static void limit_cb(lv_event_t *e) { apply_limit(lv_slider_get_value(lv_event_get_target(e))); }
 static void gain_cb(lv_event_t *e) { int hi = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
     ctl_set("headphone smaster btl gain mode", hi, 1); ctl_set("headphone smaster se gain mode", hi, 1); char b[4]; snprintf(b, sizeof b, "%d", hi); save_setting("high_gain", b); show_overlay(hi ? "High gain" : "Normal gain"); }
 static void sleep_cb(lv_event_t *e) { static const int v[] = {30, 60, 300, 0}; int i = lv_dropdown_get_selected(lv_event_get_target(e)); sleep_after = v[i]; char b[8]; snprintf(b, sizeof b, "%d", v[i]); save_setting("screen_off", b); }
@@ -865,6 +883,19 @@ static void bat_update(void) {
     lv_table_set_row_count(bat_tbl, row);
     if (row == 1) { lv_table_set_row_count(bat_tbl, 2); lv_table_set_cell_value(bat_tbl, 1, 0, "Collecting (10 min per use)"); lv_table_set_cell_value(bat_tbl, 1, 1, ""); lv_table_set_cell_value(bat_tbl, 1, 2, ""); }
 }
+/* ---- web control (zm2-web): off by default; a PIN shown here pairs a browser ---- */
+static lv_obj_t *web_sw, *web_lbl;
+static int web_on(void) { return access("/etc/systemd/system/multi-user.target.wants/zm2-web.service", F_OK) == 0; }
+static void web_label_update(void) {
+    if (!web_lbl) return; char pin[16] = ""; read_file("/etc/zm2/web-pin", pin, sizeof pin); pin[strcspn(pin, "\n")] = 0;
+    char ip[32]; pthread_mutex_lock(&SM); snprintf(ip, sizeof ip, "%s", S.ip); pthread_mutex_unlock(&SM);
+    if (web_on() && pin[0]) lv_label_set_text_fmt(web_lbl, "On. In a browser on the same Wi-Fi open http://zm2.local (or http://%s) and enter PIN %s.", ip[0] ? ip : "-", pin);
+    else lv_label_set_text(web_lbl, "Off. When on, a phone or computer on your Wi-Fi can see what's playing, control playback and volume, and change settings in a browser, after entering a PIN shown here.");
+}
+static void web_cb(lv_event_t *e) {
+    int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    job_post(JOB_NONE, on ? CTL " web on" : CTL " web off"); if (web_lbl) lv_label_set_text(web_lbl, on ? "Starting..." : "Off.");
+}
 static void build_settings(lv_obj_t *p) {
     lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN); lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
     lv_obj_set_style_pad_row(p, 14, 0); lv_obj_set_style_pad_top(p, 20, 0); lv_obj_set_style_pad_bottom(p, MINI_H + 30, 0);
@@ -902,7 +933,7 @@ static void build_settings(lv_obj_t *p) {
     section(p, "Sound");
     lv_obj_t *lc = card(p, 140); set_limit_lbl = label(lc, &FM24, T.fg, ""); lv_obj_align(set_limit_lbl, LV_ALIGN_TOP_LEFT, 0, 0);
     lv_label_set_text_fmt(set_limit_lbl, "Volume limit: %d of 120 (apps at 100%% reach this)", vol_limit());
-    lv_obj_t *sl = lv_slider_create(lc); lv_obj_set_width(sl, 600); lv_slider_set_range(sl, 20, 120); lv_slider_set_value(sl, vol_limit(), LV_ANIM_OFF);
+    lv_obj_t *sl = lv_slider_create(lc); limit_slider = sl; lv_obj_set_width(sl, 600); lv_slider_set_range(sl, 20, 120); lv_slider_set_value(sl, vol_limit(), LV_ANIM_OFF);
     lv_obj_align(sl, LV_ALIGN_BOTTOM_MID, 0, -10); lv_obj_set_style_bg_color(sl, T.accent, LV_PART_INDICATOR); lv_obj_set_style_bg_color(sl, T.accent, LV_PART_KNOB);
     lv_obj_add_event_cb(sl, limit_cb, LV_EVENT_RELEASED, NULL);
     row_with_switch(p, "High gain", ctl_get("headphone smaster btl gain mode", 1) == 1, gain_cb);
@@ -922,6 +953,9 @@ static void build_settings(lv_obj_t *p) {
     lv_dropdown_set_selected(zd, tz_current()); lv_obj_add_event_cb(zd, tz_cb, LV_EVENT_VALUE_CHANGED, NULL);
     lv_obj_t *hint = label(p, &FM20, T.dim, "Power button or a double-tap on the album cover turns the screen off. When off, the display, its video output and the touch controller all stop.");
     lv_obj_set_width(hint, 640); lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
+    section(p, "Web control");
+    lv_obj_t *wr = row_with_switch(p, "Web control", web_on(), web_cb); web_sw = lv_obj_get_child(wr, 1);
+    web_lbl = label(p, &FM20, T.dim, ""); lv_obj_set_width(web_lbl, 640); lv_label_set_long_mode(web_lbl, LV_LABEL_LONG_WRAP); web_label_update();
     section(p, "System");
     set_info = label(p, &FM20, T.dim, ""); lv_obj_set_width(set_info, 640);
     button(p, "Switch to Android", 660, 84, ask_cb, "android", 0); button(p, "Restart", 660, 84, ask_cb, "reboot", 0); button(p, "Power off", 660, 84, ask_cb, "off", 0);
@@ -929,7 +963,7 @@ static void build_settings(lv_obj_t *p) {
 
 static void build_all(void) {
     lv_display_set_theme(disp, lv_theme_default_init(disp, T.accent, T.line, true, &FM24));
-    lv_obj_t *scr = lv_screen_active(); lv_obj_clean(scr); lv_obj_clean(lv_layer_top()); sheet_obj = NULL; pw_dialog = NULL; pl_vol_bar = NULL; bat_big = NULL; dsp_sw = NULL; aq_dialog = NULL;
+    lv_obj_t *scr = lv_screen_active(); lv_obj_clean(scr); lv_obj_clean(lv_layer_top()); sheet_obj = NULL; pw_dialog = NULL; pl_vol_bar = NULL; bat_big = NULL; dsp_sw = NULL; aq_dialog = NULL; web_sw = NULL; web_lbl = NULL; limit_slider = NULL;
     last_cover_seq = -1; last_services_seq = -1;
     lv_obj_set_style_bg_color(scr, T.bg, 0); lv_obj_set_style_text_color(scr, T.fg, 0);
     scr_root = clear_box(scr, W, H); lv_obj_set_style_radius(scr_root, 0, 0);
@@ -964,6 +998,24 @@ static void build_all(void) {
     select_tab(cur_tab); show_vol(); apply_cover_tint(0, T.bg);
 }
 
+/* ===================== commands from zm2-web: /run/zm2/ui-cmd, one per line ===================== */
+static int cmdfd = -1;
+static void cmd_open(void) { mkdir("/run/zm2", 0755); mkfifo("/run/zm2/ui-cmd", 0600); chmod("/run/zm2/ui-cmd", 0600); cmdfd = open("/run/zm2/ui-cmd", O_RDWR | O_NONBLOCK); }
+static void poll_cmds(void) {
+    static char buf[256]; static int have; if (cmdfd < 0) return;
+    int r; while ((r = read(cmdfd, buf + have, sizeof buf - 1 - have)) > 0) {
+        have += r; buf[have] = 0; char *nl;
+        while ((nl = strchr(buf, '\n'))) {
+            *nl = 0; const char *c = buf;
+            if (!strcmp(c, "toggle")) transport(KEY_PLAYPAUSE); else if (!strcmp(c, "next")) transport(KEY_NEXTSONG); else if (!strcmp(c, "prev")) transport(KEY_PREVIOUSSONG);
+            else if (!strncmp(c, "vol ", 4)) { int v = atoi(c + 4); if (v >= 0 && v <= 120) set_volume(v); }
+            else if (!strncmp(c, "limit ", 6)) { int v = atoi(c + 6); if (v >= 20 && v <= 120) apply_limit(v); }
+            have -= (int)(nl + 1 - buf); memmove(buf, nl + 1, have + 1);
+        }
+        if (have >= (int)sizeof buf - 1) have = 0;   /* overlong line: drop */
+    }
+}
+
 /* ===================== periodic UI update ===================== */
 /* First-time setup (release image): show zm2-firstboot's progress over everything, then offer Wi-Fi once */
 static lv_obj_t *setup_box, *setup_lbl; static int wifi_prompted;
@@ -991,7 +1043,7 @@ static void setup_tick(uint32_t now) {
     }
 }
 static void ui_tick(lv_timer_t *tm) {
-    (void)tm; poll_keys();
+    (void)tm; poll_keys(); poll_cmds();
     uint32_t now = now_ms();
     if (!screen_off && sleep_after > 0 && lv_display_get_inactive_time(NULL) > (uint32_t)sleep_after * 1000 && !pw_dialog) screen_set(0);
     if (screen_off) return;
@@ -1041,7 +1093,8 @@ static void ui_tick(lv_timer_t *tm) {
     }
     static uint32_t vslow; if (now - vslow > 1000) { vslow = now; int v = ctl_get("master volume", 0); if (v >= 0 && v != vol) { vol = v; show_vol(); } }
     static uint32_t dslow; if (cur_tab == 1 && now - dslow > 4000) { dslow = now; job_post(JOB_DSP, CTL " dsp get"); dsp_stats_update(); }
-    static uint32_t bslow; if (cur_tab == 3 && now - bslow > 3000) { bslow = now; bat_update(); }
+    static uint32_t bslow; if (cur_tab == 3 && now - bslow > 3000) { bslow = now; bat_update(); web_label_update();
+        if (web_sw) { if (web_on()) lv_obj_add_state(web_sw, LV_STATE_CHECKED); else lv_obj_remove_state(web_sw, LV_STATE_CHECKED); } }
     lv_label_set_text_fmt(set_wifi_lbl, "%s %s", LV_SYMBOL_WIFI, t.ssid[0] ? t.ssid : "Not connected");
     lv_label_set_text_fmt(set_info, "Address %s  |  zm2-ui " VERSION, t.ip[0] ? t.ip : "-");
 }
@@ -1065,13 +1118,13 @@ int main(void) {
         else if (strstr(n, "gpio-keys")) keyfd = open(p, O_RDONLY | O_NONBLOCK);
         else if (strstr(n, "powerkey")) pwrfd = open(p, O_RDONLY | O_NONBLOCK);
     }
-    build_all(); write_file("/run/zm2-ui-started", "1");
+    cmd_open(); build_all(); write_file("/run/zm2-ui-started", "1");
     char b[8]; snprintf(b, sizeof b, "%d", bright); write_file(BL "/brightness", b); write_file(BL "/bl_power", "0");
     pthread_t th, jt; pthread_create(&th, NULL, data_thread, NULL); pthread_create(&jt, NULL, job_thread, NULL);
     lv_timer_create(ui_tick, 40, NULL);
     for (;;) {
         if (screen_off) {   /* sleep until a key is pressed: no periodic wakeups */
-            struct pollfd pf[2] = {{keyfd, POLLIN, 0}, {pwrfd, POLLIN, 0}}; poll(pf, 2, 60000); poll_keys(); continue;
+            struct pollfd pf[3] = {{keyfd, POLLIN, 0}, {pwrfd, POLLIN, 0}, {cmdfd, POLLIN, 0}}; poll(pf, 3, 60000); poll_keys(); poll_cmds(); continue;
         }
         uint32_t w = lv_timer_handler(); if (w > 40) w = 40; if (w < 5) w = 5; usleep(w * 1000);
     }

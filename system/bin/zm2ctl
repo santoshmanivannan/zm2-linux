@@ -6,6 +6,7 @@
 #   zm2ctl led get|set auto|off|restore
 #   zm2ctl quiet get|set on|off|restore
 #   zm2ctl dsp get|on|off|set <key> <val>|eq <preset|off>|autoeq <headphone>
+#   zm2ctl web on|off|pin     browser control (off by default); pin makes a new PIN and unpairs all browsers
 #   zm2ctl status            one-line summary for the UI status bar
 W="wpa_cli -i wlan0 -p /run/wpa_supplicant"
 CH=/sys/bus/i2c/devices/3-006b
@@ -197,6 +198,12 @@ case "$1 $2" in
     name=$(echo "$line" | sed -n 's/^- \[\(.*\)\](\.\/.*/\1/p'); path=$(echo "$line" | sed -n 's/.*](\.\/\(.*\)) by .*/\1/p')
     curl -sfm 20 -o "/etc/zm2/eq/$name.txt" "$R/$path/$(echo "$name" | sed 's/ /%20/g; s/(/%28/g; s/)/%29/g')%20ParametricEQ.txt" || { echo "download failed"; exit 1; }
     eq_load "/etc/zm2/eq/$name.txt" "$name"; echo "loaded $name" ;;
+
+  "web on")
+    [ -s /etc/zm2/web-pin ] || { umask 077; printf '%06d\n' $(( $(od -An -N4 -tu4 /dev/urandom) % 1000000 )) > /etc/zm2/web-pin; }
+    systemctl enable --now zm2-web >/dev/null 2>&1 && echo "ok pin=$(cat /etc/zm2/web-pin)" ;;
+  "web off") systemctl disable --now zm2-web >/dev/null 2>&1; rm -f /var/lib/zm2/web-tokens; echo ok ;;
+  "web pin") umask 077; printf '%06d\n' $(( $(od -An -N4 -tu4 /dev/urandom) % 1000000 )) > /etc/zm2/web-pin; rm -f /var/lib/zm2/web-tokens; cat /etc/zm2/web-pin ;;
 
   "status ")
     # jack|volume|power|battery%|charging(0/1)

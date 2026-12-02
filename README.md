@@ -20,6 +20,7 @@ It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPl
 - [DSEE Ultimate](#dsee-ultimate)
 - [DSD](#dsd)
 - [Power](#power)
+- [Web control](#web-control)
 - [Optimizations](#optimizations)
 - [What is and is not in this repo](#what-is-and-is-not-in-this-repo)
 - [Repository layout](#repository-layout)
@@ -100,6 +101,17 @@ Bit-perfect behaviour was checked on the player with a read-only ALSA probe (`to
 Direct DC auto top-up (default `40 60 15` in `/etc/zm2/topup`): below 40% while idle, charge to 60% and return to Direct DC; below 15%, charge even while playing.
 
 ![Power](screenshots/06-power-direct-dc.png)
+
+## Web control
+
+Off by default. Switch it on in Settings > Web control and the player shows a 6-digit PIN. Open `http://zm2.local` (or the player's address) in a browser on the same Wi-Fi and enter the PIN once.
+
+From the browser you can see what's playing (cover, format, signal path), use play/pause, next, previous and volume, turn endpoints on and off, change DSEE, DSP and power settings, paste your Spotify (Soloist) API key, and change Wi-Fi.
+
+- It runs on the two non-audio CPU cores at the lowest priority, and only reads player state while a page is open.
+- Every action is on a fixed list and runs without a shell. Other websites can't send commands through your browser.
+- It's plain HTTP on your local network, so a Wi-Fi password or API key typed into it travels unencrypted inside your network. Don't switch it on on a network you don't trust.
+- Turning it off and on again on the player keeps the PIN but unpairs every browser. `zm2ctl web pin` makes a new PIN.
 
 ## Optimizations
 
