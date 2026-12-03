@@ -1,5 +1,5 @@
-/* zm2-ui 0.3: on-screen UI for the WM1ZM2 Linux build (LVGL 9, fbdev + evdev).
- * Tabs: Player, Sound, Sources, Settings. Status bar, mini player, honest signal-path status.
+/* zm2-ui 1.0: on-screen UI for the WM1ZM2 Linux build (LVGL 9, fbdev + evdev).
+ * Tabs: Now playing, Sound, Sources, Settings. Art first; the format pill opens the signal path; Pure Play.
  * Screen: power key toggles, double-tap the album cover to turn off, auto-off timer.
  * When off: backlight off, display blanked (panel + video output down), touch closed (controller idles).
  */
@@ -27,7 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
-#define VERSION "0.9.0"
+#define VERSION "1.0.0"
 
 /* Fonts: Montserrat (built with Latin-1, Latin Extended, Cyrillic and typographic punctuation), falling back to
  * DejaVu Sans for the rest (Greek, symbols); Chinese/Japanese/Korean from WenQuanYi Zen Hei if installed). */
@@ -96,7 +96,7 @@ static void *job_thread(void *a) {
     }
     return NULL;
 }
-enum { JOB_SCAN = 1, JOB_CONNECT, JOB_FORGET, JOB_SAVED, JOB_SERVICE, JOB_POWER, JOB_LED, JOB_NONE, JOB_DSP, JOB_DSPSET };
+enum { JOB_SCAN = 1, JOB_CONNECT, JOB_FORGET, JOB_SAVED, JOB_SERVICE, JOB_POWER, JOB_LED, JOB_NONE, JOB_DSP, JOB_DSPSET, JOB_PURE };
 
 /* ---------- data collection ---------- */
 static int g_dsp_active;
@@ -276,13 +276,13 @@ static void set_theme(int id) {
 
 /* ===================== UI objects ===================== */
 static lv_obj_t *scr_root, *sb_time, *sb_right, *pages[4], *tabs[4], *mini, *mini_img, *mini_title, *mini_sub, *mini_btn, *overlay, *lbl_overlay;
-static lv_obj_t *pl_bg, *pl_fmt, *pl_chip, *pl_cover, *pl_cover_ph, *pl_title, *pl_artist, *pl_album, *pl_vol_bar, *pl_vol_lbl, *pl_play;
-static lv_obj_t *snd_status, *snd_detail, *src_list, *src_rows[6], *src_sw[6], *src_state[6];
-static lv_obj_t *set_wifi_lbl, *set_info, *set_limit_lbl, *pw_btns[3], *wifi_scr, *wifi_list, *wifi_saved, *wifi_msg, *pw_dialog, *pw_ta, *kb;
+static lv_obj_t *pl_bg, *pl_cover, *pl_cover_ph, *pl_title, *pl_artist, *pl_vol_lbl, *pl_play;
+static lv_obj_t *src_rows[6], *src_sw[6], *src_state[6];
+static lv_obj_t *set_wifi_lbl, *set_limit_lbl, *pw_btns[3], *wifi_scr, *wifi_list, *wifi_saved, *wifi_msg, *pw_dialog, *pw_ta, *kb;
 static int cur_tab, bright = 5, sleep_after = 60, last_cover_seq = -1, last_services_seq = -1, cur_power;
 static uint32_t overlay_until; static char pw_ssid[96];
 static const char *SRC_NAMES[6] = {"roon", "spotify", "airplay", "upnp", "hqplayer", "pggb"};
-static const char *SRC_LABEL[6] = {"Roon Bridge", "Spotify Connect", "AirPlay 2", "UPnP / OpenHome", "HQPlayer NAA", "PGGB Audio Link"};
+static const char *SRC_LABEL[6] = {"Roon Bridge", "Spotify", "AirPlay", "UPnP / DLNA", "HQPlayer NAA", "PGGB Audio Link"};
 
 static uint32_t now_ms(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000 + t.tv_nsec / 1000000; }
 static lv_obj_t *label(lv_obj_t *p, const lv_font_t *f, lv_color_t c, const char *txt) { lv_obj_t *l = lv_label_create(p); lv_obj_set_style_text_font(l, f, 0); lv_obj_set_style_text_color(l, c, 0); lv_label_set_text(l, txt ? txt : ""); return l; }
@@ -320,7 +320,8 @@ static void screen_set(int on) {
 }
 
 /* ===================== actions ===================== */
-static void show_vol(void) { if (!pl_vol_bar) return; lv_bar_set_range(pl_vol_bar, 0, vol_limit()); lv_bar_set_value(pl_vol_bar, vol, LV_ANIM_OFF); lv_label_set_text_fmt(pl_vol_lbl, "%d", vol); }
+static lv_obj_t *pl_vol_sl;
+static void show_vol(void) { if (!pl_vol_sl) return; if (!lv_obj_has_state(pl_vol_sl, LV_STATE_PRESSED)) { lv_slider_set_range(pl_vol_sl, 0, vol_limit()); lv_slider_set_value(pl_vol_sl, vol, LV_ANIM_OFF); } lv_label_set_text_fmt(pl_vol_lbl, "%d", vol); }
 static void set_volume(int v) {
     int lim = vol_limit(); if (v < 0) v = 0; if (v > lim) v = lim; vol = v; ctl_set("master volume", v, 0); show_vol();
     if (!screen_off) { char t[32]; snprintf(t, sizeof t, LV_SYMBOL_VOLUME_MAX "  %d", v); show_overlay(t); }
@@ -382,32 +383,6 @@ static void poll_keys(void) {
     }
 }
 
-/* ===================== signal path status (honest) ===================== */
-static void path_status(const state_t *t, char *chip, size_t cn, char *detail, size_t dn, int *good) {
-    *good = 0;
-    if (!t->open) { snprintf(chip, cn, "IDLE"); snprintf(detail, dn, "Nothing is playing. The ZM2 applies no processing: no DSP, no resampling, and volume happens inside the S-Master."); return; }
-    int dsd = !strncmp(t->fmt, "DSD", 3);
-    if (g_dsp_active) { char st[256] = ""; read_file("/run/zm2/dsp", st, sizeof st); int ds = strstr(st, "dsee_active=1") != NULL;
-        snprintf(chip, cn, ds ? (t->open == 2 ? "DSEE + REMASTER" : "DSEE ULTIMATE") : t->open == 2 ? "DSP + REMASTER" : "DSP"); snprintf(detail, dn, "%s plays through the ZM2 DSP engine (EQ, crossfeed, tube, upsampling as set on this tab)%s.", t->source[0] ? t->source : "The source", t->open == 2 ? ", then Sony's DSD Remastering chip" : ""); return; }
-    if (t->open == 2) { snprintf(chip, cn, "DSD REMASTER"); snprintf(detail, dn, "PCM is sent to Sony's DSD Remastering chip."); return; }
-    if (!strcmp(t->source, "AirPlay")) { snprintf(chip, cn, "DIRECT"); snprintf(detail, dn, "AirPlay keeps time with the sender by adding or dropping a single frame now and then. No resampling, no software volume."); *good = 1; return; }
-    if (!strcmp(t->source, "Spotify")) { snprintf(chip, cn, "BIT-PERFECT"); snprintf(detail, dn, "Spotify's slider drives the hardware volume; samples are not scaled. Turn off Volume normalization in Spotify to keep it that way."); *good = 1; return; }
-    if (!strcmp(t->source, "Roon")) { snprintf(chip, cn, "BIT-PERFECT"); snprintf(detail, dn, "Untouched on the ZM2. In Roon, keep Volume Control on Device Volume and DSP off for the full path to be bit-perfect."); *good = 1; return; }
-    snprintf(chip, cn, dsd ? "NATIVE DSD" : "BIT-PERFECT");
-    snprintf(detail, dn, "The stream reaches the S-Master exactly as sent: no DSP, no resampling, hardware volume.");
-    *good = 1;
-}
-static void fmt_text(char *b, size_t n, const state_t *t) {
-    if (!t->open || !t->rate) { snprintf(b, n, "%s", t->source[0] ? t->source : "Ready"); return; }
-    const char *f = t->fmt; unsigned r = t->rate; char q[48];
-    if (!strncmp(f, "DSD_U8", 6)) snprintf(q, sizeof q, "DSD%u", r * 8 / 44100);
-    else if (!strncmp(f, "DSD_U16", 7)) snprintf(q, sizeof q, "DSD%u", r * 16 / 44100);
-    else if (!strncmp(f, "DSD_U32", 7)) snprintf(q, sizeof q, "DSD%u", r * 32 / 44100);
-    else { const char *bits = !strncmp(f, "S16", 3) ? "16" : !strncmp(f, "S24", 3) ? "24" : "32";
-           if (r % 1000) snprintf(q, sizeof q, "%.1f kHz / %s bit", r / 1000.0, bits); else snprintf(q, sizeof q, "%u kHz / %s bit", r / 1000, bits); }
-    snprintf(b, n, "%s  |  %s", t->source[0] ? t->source : "ZM2", q);
-}
-
 /* ===================== cover: full decode (JPEG baseline/progressive, PNG) ===================== */
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_ONLY_JPEG
@@ -465,60 +440,6 @@ static void power_text(const state_t *t, char *s, size_t sn, char *l, size_t ln,
         snprintf(l, ln, "On battery, %d%%. %s mode applies when USB power is connected.", t->battery, dc ? "Direct DC" : care ? "Care" : "Normal charging"); }
 }
 
-/* ===================== pages ===================== */
-static void tab_cb(lv_event_t *e);
-static void select_tab(int i) {
-    cur_tab = i;
-    for (int k = 0; k < 4; k++) {
-        if (k == i) lv_obj_remove_flag(pages[k], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(pages[k], LV_OBJ_FLAG_HIDDEN);
-        lv_obj_t *ic = lv_obj_get_child(tabs[k], 0), *tx = lv_obj_get_child(tabs[k], 1);
-        lv_obj_set_style_text_color(ic, k == i ? T.accent : T.dim, 0); lv_obj_set_style_text_color(tx, k == i ? T.accent : T.dim, 0);
-    }
-    if (i == 0) lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(mini, LV_OBJ_FLAG_HIDDEN);
-}
-static void tab_cb(lv_event_t *e) { select_tab((int)(intptr_t)lv_event_get_user_data(e)); }
-static void btn_cb(lv_event_t *e) {
-    const char *w = lv_event_get_user_data(e);
-    if (!strcmp(w, "vol+")) set_volume(vol + 1); else if (!strcmp(w, "vol-")) set_volume(vol - 1);
-    else if (!strcmp(w, "play")) transport(KEY_PLAYPAUSE); else if (!strcmp(w, "next")) transport(KEY_NEXTSONG); else if (!strcmp(w, "prev")) transport(KEY_PREVIOUSSONG);
-    else if (!strcmp(w, "player")) select_tab(0);
-}
-static uint32_t last_tap;
-static void dbl_tap_cb(lv_event_t *e) { (void)e; uint32_t n = now_ms(); if (n - last_tap < 450) { last_tap = 0; screen_set(0); } else last_tap = n; }
-
-static lv_obj_t *page(void) {
-    lv_obj_t *p = clear_box(scr_root, W, H - SB_H - TAB_H); lv_obj_set_y(p, SB_H); lv_obj_set_style_radius(p, 0, 0);
-    lv_obj_add_flag(p, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(p, LV_DIR_VER); lv_obj_set_style_pad_all(p, 0, 0); return p;
-}
-static void build_player(lv_obj_t *p) {
-    pl_bg = p; lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0); lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
-    pl_fmt = label(p, &FM24, T.accent, ""); lv_obj_align(pl_fmt, LV_ALIGN_TOP_MID, 0, 18);
-    pl_chip = label(p, &FM16, T.good, ""); lv_obj_align(pl_chip, LV_ALIGN_TOP_MID, 0, 52);
-    lv_obj_set_style_border_width(pl_chip, 1, 0); lv_obj_set_style_border_color(pl_chip, T.good, 0); lv_obj_set_style_radius(pl_chip, 6, 0); lv_obj_set_style_pad_hor(pl_chip, 10, 0); lv_obj_set_style_pad_ver(pl_chip, 3, 0);
-    pl_cover_ph = box(p, 600, 600, T.panel, 0); lv_obj_align(pl_cover_ph, LV_ALIGN_TOP_MID, 0, 92); lv_obj_add_event_cb(pl_cover_ph, dbl_tap_cb, LV_EVENT_CLICKED, NULL);
-    lv_obj_add_flag(pl_cover_ph, LV_OBJ_FLAG_CLICKABLE);
-    lv_obj_t *note = label(pl_cover_ph, &FM48, T.dim, LV_SYMBOL_AUDIO); lv_obj_center(note);
-    pl_cover = lv_image_create(p); lv_obj_align(pl_cover, LV_ALIGN_TOP_MID, 0, 92); lv_obj_set_size(pl_cover, 600, 600); lv_image_set_inner_align(pl_cover, LV_IMAGE_ALIGN_CENTER);
-    lv_image_set_scale(pl_cover, 240); lv_obj_add_flag(pl_cover, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(pl_cover, dbl_tap_cb, LV_EVENT_CLICKED, NULL);
-    pl_title = label(p, &FM36, T.fg, ""); lv_obj_set_width(pl_title, 640); lv_label_set_long_mode(pl_title, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_align(pl_title, LV_TEXT_ALIGN_CENTER, 0); lv_obj_align(pl_title, LV_ALIGN_TOP_MID, 0, 716);
-    pl_artist = label(p, &FM28, T.fg, ""); lv_obj_set_width(pl_artist, 640); lv_label_set_long_mode(pl_artist, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_align(pl_artist, LV_TEXT_ALIGN_CENTER, 0); lv_obj_align(pl_artist, LV_ALIGN_TOP_MID, 0, 768);
-    pl_album = label(p, &FM20, T.dim, ""); lv_obj_set_width(pl_album, 640); lv_label_set_long_mode(pl_album, LV_LABEL_LONG_SCROLL_CIRCULAR);
-    lv_obj_set_style_text_align(pl_album, LV_TEXT_ALIGN_CENTER, 0); lv_obj_align(pl_album, LV_ALIGN_TOP_MID, 0, 812);
-    lv_obj_t *row = clear_box(p, 620, 150); lv_obj_align(row, LV_ALIGN_TOP_MID, 0, 846);
-    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(row, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    button(row, LV_SYMBOL_PREV, 120, 96, btn_cb, "prev", 0);
-    pl_play = button(row, LV_SYMBOL_PLAY, 130, 130, btn_cb, "play", 1); lv_obj_set_style_radius(pl_play, LV_RADIUS_CIRCLE, 0);
-    button(row, LV_SYMBOL_NEXT, 120, 96, btn_cb, "next", 0);
-    lv_obj_t *vrow = clear_box(p, 640, 100); lv_obj_align(vrow, LV_ALIGN_TOP_MID, 0, 1004);
-    lv_obj_set_flex_flow(vrow, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(vrow, LV_FLEX_ALIGN_SPACE_BETWEEN, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_add_flag(row, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_flag(vrow, LV_OBJ_FLAG_CLICKABLE);   /* near-misses land here, not on the page */
-    lv_obj_t *vm = button(vrow, LV_SYMBOL_MINUS, 110, 90, NULL, NULL, 0); lv_obj_add_event_cb(vm, btn_cb, LV_EVENT_SHORT_CLICKED, "vol-"); lv_obj_add_event_cb(vm, btn_cb, LV_EVENT_LONG_PRESSED_REPEAT, "vol-");
-    pl_vol_bar = lv_bar_create(vrow); lv_obj_set_size(pl_vol_bar, 300, 14); lv_obj_set_style_bg_color(pl_vol_bar, T.line, 0); lv_obj_set_style_bg_color(pl_vol_bar, T.accent, LV_PART_INDICATOR);
-    pl_vol_lbl = label(vrow, &FM28, T.fg, "");
-    lv_obj_t *vp = button(vrow, LV_SYMBOL_PLUS, 110, 90, NULL, NULL, 0); lv_obj_add_event_cb(vp, btn_cb, LV_EVENT_SHORT_CLICKED, "vol+"); lv_obj_add_event_cb(vp, btn_cb, LV_EVENT_LONG_PRESSED_REPEAT, "vol+");
-}
 static lv_obj_t *section(lv_obj_t *p, const char *title) { lv_obj_t *l = label(p, &FM24, T.dim, title); lv_obj_set_width(l, 640); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP); lv_obj_set_style_pad_top(l, 12, 0); return l; }
 static lv_obj_t *card(lv_obj_t *p, int h) { lv_obj_t *c = box(p, 660, h, T.panel, 2); lv_obj_set_style_pad_all(c, 20, 0); return c; }
 /* ---- small-screen dialogs: bottom sheet with big buttons, big keyboard ---- */
@@ -548,123 +469,427 @@ static void big_keyboard(lv_obj_t *k, lv_obj_t *ta) {
     lv_obj_set_style_radius(k, 14, LV_PART_ITEMS);
     lv_obj_set_style_text_font(ta, &FM36, 0); lv_obj_set_height(ta, LV_SIZE_CONTENT); lv_obj_set_style_pad_all(ta, 20, 0);
 }
-/* ---- DSP (zm2-dsp) ---- */
-static void shell_quote(char *dst, size_t n, const char *s);
-static lv_obj_t *row_with_switch(lv_obj_t *p, const char *txt, int on, lv_event_cb_t cb);
-static lv_obj_t *dsp_stats, *dsp_sw, *dsp_state, *dsp_out, *dsp_up, *dsp_eq, *dsp_xf, *dsp_tube, *dsp_box, *aq_dialog, *aq_ta;
-static int dsp_syncing;
-static void dsp_post(const char *args) { char c[400]; snprintf(c, sizeof c, CTL " dsp %s", args); job_post(JOB_DSPSET, c); }
-static const char *ROUTE_LABEL[3] = {"Spotify through DSP", "AirPlay through DSP", "UPnP through DSP"}, *ROUTE_KEY[3] = {"spotify", "airplay", "upnp"};
-static lv_obj_t *route_sw[3];
-static void route_cb(lv_event_t *e) {
-    if (dsp_syncing) return; lv_obj_t *sw = lv_event_get_target(e); int i = (int)(intptr_t)lv_obj_get_user_data(sw);
-    char c[200]; snprintf(c, sizeof c, CTL " route set %s %s", ROUTE_KEY[i], lv_obj_has_state(sw, LV_STATE_CHECKED) ? "dsp" : "pure"); job_post(JOB_DSPSET, c);
-}
-static void dsp_dd_cb(lv_event_t *e) {
-    if (dsp_syncing) return; lv_obj_t *d = lv_event_get_target(e); int i = lv_dropdown_get_selected(d); char a[300];
-    intptr_t hk = (intptr_t)lv_obj_get_user_data(d);
-    if (hk >= 1 && hk <= 3) { static const char *hs[3] = {"spotify", "airplay", "upnp"}, *hv[5] = {"lossless", "lossy", "aac", "mp3", "fun"}; snprintf(a, sizeof a, "set hint_%s %s", hs[hk - 1], hv[i > 4 ? 0 : i]); }
-    else if (d == dsp_out) snprintf(a, sizeof a, "set output %s", i ? "dev3" : "dev0");
-    else if (d == dsp_up) snprintf(a, sizeof a, "set upsample %d", i == 0 ? 1 : 1 << i);
-    else if (d == dsp_xf) snprintf(a, sizeof a, "set crossfeed %d", i);
-    else if (d == dsp_tube) snprintf(a, sizeof a, "set tube %s", i == 1 ? "warm" : i == 2 ? "triode" : i == 3 ? "pentode" : "off");
-    else if (d == dsp_eq) { char o[128]; lv_dropdown_get_selected_str(d, o, sizeof o); if (i == 0) snprintf(a, sizeof a, "eq off"); else { char q[160]; shell_quote(q, sizeof q, o); snprintf(a, sizeof a, "eq %s", q); } }
-    else return;
-    dsp_post(a);
-}
-static lv_obj_t *dsee_sw, *hint_dd[3]; static int g_dsee_active;
-static void dsee_cb(lv_event_t *e) { if (dsp_syncing) return; dsp_post(lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED) ? "set dsee 1" : "set dsee 0"); }
-static void aq_close(void) { if (aq_dialog) { lv_obj_delete(aq_dialog); aq_dialog = aq_ta = NULL; } }
-static void aq_kb_cb(lv_event_t *e) {
-    lv_event_code_t c = lv_event_get_code(e);
-    if (c == LV_EVENT_READY) { char n[100], q[220], a[260]; snprintf(n, sizeof n, "%s", lv_textarea_get_text(aq_ta)); aq_close(); if (!n[0]) return;
-        shell_quote(q, sizeof q, n); snprintf(a, sizeof a, "autoeq %s", q); dsp_post(a); lv_label_set_text(dsp_state, "Looking up AutoEQ..."); }
-    else if (c == LV_EVENT_CANCEL) aq_close();
-}
-static void aq_open_cb(lv_event_t *e) {
-    (void)e; aq_dialog = box(lv_layer_top(), W, H, T.bg, 0); lv_obj_set_style_radius(aq_dialog, 0, 0);
-    lv_obj_t *t = label(aq_dialog, &FM28, T.fg, "Headphone name (AutoEQ)"); lv_obj_align(t, LV_ALIGN_TOP_LEFT, 30, 120);
-    aq_ta = lv_textarea_create(aq_dialog); lv_textarea_set_one_line(aq_ta, true); lv_obj_set_width(aq_ta, 660); lv_obj_align(aq_ta, LV_ALIGN_TOP_MID, 0, 180);
-    lv_textarea_set_placeholder_text(aq_ta, "e.g. Sony IER-Z1R");
-    lv_obj_t *k = lv_keyboard_create(aq_dialog); lv_keyboard_set_textarea(k, aq_ta); big_keyboard(k, aq_ta);
-    lv_obj_add_event_cb(k, aq_kb_cb, LV_EVENT_ALL, NULL);
-}
-static lv_obj_t *dd_row(lv_obj_t *p, const char *txt, const char *opts, int w) {
-    lv_obj_t *r = card(p, 100); lv_obj_t *l = label(r, &FM28, T.fg, txt); lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *d = lv_dropdown_create(r); lv_dropdown_set_options(d, opts); lv_obj_set_width(d, w); lv_obj_align(d, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_obj_set_style_text_font(lv_dropdown_get_list(d), &FM28, 0); lv_obj_set_style_pad_ver(lv_dropdown_get_list(d), 10, 0);
-    lv_obj_add_event_cb(d, dsp_dd_cb, LV_EVENT_VALUE_CHANGED, NULL); return d;
-}
-static void dsp_apply_state(const char *out) {   /* parse "zm2ctl dsp get" */
-    if (!dsp_sw) return; dsp_syncing = 1;
-    char b[4096]; snprintf(b, sizeof b, "%s", out); char eqname[96] = "", presets[2048] = "Off", st[32] = "", in[48] = "", outp[48] = ""; int en = 0;
-    for (char *sv, *l = strtok_r(b, "\n", &sv); l; l = strtok_r(NULL, "\n", &sv)) {
-        char *v = strchr(l, '='); if (!v) continue; *v++ = 0;
-        if (!strcmp(l, "enabled")) en = !strcmp(v, "enabled");
-        else if (!strncmp(l, "route_", 6)) { for (int i = 0; i < 3; i++) if (!strcmp(l + 6, ROUTE_KEY[i])) { if (!strcmp(v, "dsp")) lv_obj_add_state(route_sw[i], LV_STATE_CHECKED); else lv_obj_remove_state(route_sw[i], LV_STATE_CHECKED); } }
-        else if (!strcmp(l, "output")) { if (!strncmp(v, "dev", 3) && !strchr(v, ' ')) lv_dropdown_set_selected(dsp_out, !strcmp(v, "dev3")); else snprintf(outp, sizeof outp, "%s", v); }
-        else if (!strcmp(l, "upsample")) { int u = atoi(v); lv_dropdown_set_selected(dsp_up, u == 2 ? 1 : u == 4 ? 2 : u == 8 ? 3 : 0); }
-        else if (!strcmp(l, "crossfeed")) lv_dropdown_set_selected(dsp_xf, atoi(v));
-        else if (!strcmp(l, "dsee")) { if (atoi(v)) lv_obj_add_state(dsee_sw, LV_STATE_CHECKED); else lv_obj_remove_state(dsee_sw, LV_STATE_CHECKED); }
-        else if (!strcmp(l, "dsee_active")) g_dsee_active = atoi(v);
-        else if (!strncmp(l, "hint_", 5)) { int k = !strcmp(l + 5, "spotify") ? 0 : !strcmp(l + 5, "airplay") ? 1 : !strcmp(l + 5, "upnp") ? 2 : -1;
-            if (k >= 0) lv_dropdown_set_selected(hint_dd[k], !strcmp(v, "lossy") ? 1 : !strcmp(v, "aac") ? 2 : !strcmp(v, "mp3") ? 3 : !strcmp(v, "fun") ? 4 : 0); }
-        else if (!strcmp(l, "tube")) lv_dropdown_set_selected(dsp_tube, !strcmp(v, "warm") ? 1 : !strcmp(v, "triode") ? 2 : !strcmp(v, "pentode") ? 3 : 0);
-        else if (!strcmp(l, "eqname")) snprintf(eqname, sizeof eqname, "%s", v);
-        else if (!strcmp(l, "preset")) { char *x = strstr(v, ".txt"); if (x) *x = 0; strncat(presets, "\n", sizeof presets - strlen(presets) - 1); strncat(presets, v, sizeof presets - strlen(presets) - 1); }
-        else if (!strcmp(l, "state")) snprintf(st, sizeof st, "%s", v); else if (!strcmp(l, "input")) snprintf(in, sizeof in, "%s", v);
+/* ===================== pages ===================== */
+static void tab_cb(lv_event_t *e);
+static void select_tab(int i) {
+    cur_tab = i;
+    for (int k = 0; k < 4; k++) {
+        if (k == i) lv_obj_remove_flag(pages[k], LV_OBJ_FLAG_HIDDEN); else lv_obj_add_flag(pages[k], LV_OBJ_FLAG_HIDDEN);
+        lv_obj_t *ic = lv_obj_get_child(tabs[k], 0), *tx = lv_obj_get_child(tabs[k], 1);
+        lv_obj_set_style_text_color(ic, k == i ? T.accent : T.dim, 0); lv_obj_set_style_text_color(tx, k == i ? T.accent : T.dim, 0);
     }
-    (void)en;
-    lv_dropdown_set_options(dsp_eq, presets); int idx = eqname[0] ? lv_dropdown_get_option_index(dsp_eq, eqname) : 0; lv_dropdown_set_selected(dsp_eq, idx > 0 ? idx : 0);
-    if (!strcmp(st, "running")) lv_label_set_text_fmt(dsp_state, "Running: %s in, %s out", in, outp);
-    else lv_label_set_text(dsp_state, "Engine idle, waiting for a source");
+    if (i == 0) lv_obj_add_flag(mini, LV_OBJ_FLAG_HIDDEN); else lv_obj_remove_flag(mini, LV_OBJ_FLAG_HIDDEN);
+}
+static void tab_cb(lv_event_t *e) { select_tab((int)(intptr_t)lv_event_get_user_data(e)); }
+static void btn_cb(lv_event_t *e) {
+    const char *w = lv_event_get_user_data(e);
+    if (!strcmp(w, "play")) transport(KEY_PLAYPAUSE); else if (!strcmp(w, "next")) transport(KEY_NEXTSONG); else if (!strcmp(w, "prev")) transport(KEY_PREVIOUSSONG);
+    else if (!strcmp(w, "player")) select_tab(0);
+}
+static uint32_t last_tap;
+static void dbl_tap_cb(lv_event_t *e) { (void)e; uint32_t n = now_ms(); if (n - last_tap < 450) { last_tap = 0; screen_set(0); } else last_tap = n; }
+
+static lv_obj_t *page(void) {
+    lv_obj_t *p = clear_box(scr_root, W, H - SB_H - TAB_H); lv_obj_set_y(p, SB_H); lv_obj_set_style_radius(p, 0, 0);
+    lv_obj_add_flag(p, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(p, LV_DIR_VER); lv_obj_set_style_pad_all(p, 0, 0); return p;
+}
+
+/* ---- small building blocks for the list pages ---- */
+static lv_obj_t *col_page(lv_obj_t *p) {
+    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN); lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(p, 12, 0); lv_obj_set_style_pad_top(p, 16, 0); lv_obj_set_style_pad_bottom(p, MINI_H + 30, 0); return p;
+}
+static lv_obj_t *note(lv_obj_t *p, const char *t) { lv_obj_t *l = label(p, &FM20, T.dim, t); lv_obj_set_width(l, 640); lv_label_set_long_mode(l, LV_LABEL_LONG_WRAP); return l; }
+/* a row: title (and optional line under it) on the left, a control on the right. Returns the row; *right gets the control's parent */
+static lv_obj_t *row2(lv_obj_t *p, const char *title, const char *desc, lv_obj_t **desc_lbl) {
+    lv_obj_t *r = card(p, LV_SIZE_CONTENT); lv_obj_set_style_min_height(r, 100, 0);
+    lv_obj_set_flex_flow(r, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(r, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(r, 16, 0);
+    lv_obj_t *c = clear_box(r, 10, LV_SIZE_CONTENT); lv_obj_set_flex_grow(c, 1); lv_obj_set_flex_flow(c, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(c, 4, 0);
+    lv_obj_t *t = label(c, &FM28, T.fg, title); lv_obj_set_width(t, LV_PCT(100)); lv_label_set_long_mode(t, LV_LABEL_LONG_WRAP);
+    lv_obj_t *d = NULL; if (desc) { d = label(c, &FM20, T.dim, desc); lv_obj_set_width(d, LV_PCT(100)); lv_label_set_long_mode(d, LV_LABEL_LONG_WRAP); }
+    if (desc_lbl) *desc_lbl = d; return r;
+}
+static lv_obj_t *sw_make(lv_obj_t *p, int on, lv_event_cb_t cb, void *ud) {
+    lv_obj_t *s = lv_switch_create(p); lv_obj_set_size(s, 96, 52); lv_obj_set_style_bg_color(s, T.accent, LV_PART_INDICATOR | LV_STATE_CHECKED);
+    if (on) lv_obj_add_state(s, LV_STATE_CHECKED); if (cb) lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, ud); return s;
+}
+static void sw_set(lv_obj_t *s, int on) { if (!s) return; if (on) lv_obj_add_state(s, LV_STATE_CHECKED); else lv_obj_remove_state(s, LV_STATE_CHECKED); }
+static void val_fit(lv_obj_t *b) {   /* explicit width: a content-sized box next to a growing column gets squeezed */
+    lv_point_t a, r; lv_text_get_size(&a, lv_label_get_text(lv_obj_get_child(b, 0)), &FM24, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE);
+    lv_text_get_size(&r, LV_SYMBOL_RIGHT, &FM24, 0, 0, LV_COORD_MAX, LV_TEXT_FLAG_NONE); lv_obj_set_width(b, a.x + r.x + 12 + 10 + 4);
+}
+static void val_set(lv_obj_t *b, const char *txt) { if (b) { lv_label_set_text(lv_obj_get_child(b, 0), txt); val_fit(b); } }
+/* "value >" on the right of a row, opens something */
+static lv_obj_t *val_btn(lv_obj_t *p, const char *txt, lv_event_cb_t cb, void *ud) {
+    lv_obj_t *b = clear_box(p, LV_SIZE_CONTENT, 72); lv_obj_add_flag(b, LV_OBJ_FLAG_CLICKABLE); lv_obj_set_flex_flow(b, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(b, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(b, 10, 0); lv_obj_set_style_pad_left(b, 12, 0);
+    label(b, &FM24, T.accent, txt); label(b, &FM24, T.dim, LV_SYMBOL_RIGHT);
+    if (cb) lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, ud); val_fit(b); return b;
+}
+/* segmented control: n buttons in a dark strip; the selected one is lighter */
+static void seg_style(lv_obj_t *s, int sel) {
+    for (uint32_t i = 0; i < lv_obj_get_child_count(s); i++) { lv_obj_t *b = lv_obj_get_child(s, i);
+        lv_obj_set_style_bg_color(b, (int)i == sel ? T.line : T.bg, 0); lv_obj_set_style_text_color(lv_obj_get_child(b, 0), (int)i == sel ? T.fg : T.dim, 0); }
+}
+static lv_obj_t *seg_make(lv_obj_t *p, int w, const char *const *opts, int n, int sel, lv_event_cb_t cb) {
+    lv_obj_t *s = box(p, w, 84, T.bg, 0); lv_obj_set_style_pad_all(s, 6, 0); lv_obj_set_flex_flow(s, LV_FLEX_FLOW_ROW); lv_obj_set_style_pad_column(s, 6, 0);
+    for (int i = 0; i < n; i++) {
+        lv_obj_t *b = lv_button_create(s); lv_obj_set_height(b, 72); lv_obj_set_flex_grow(b, 1); lv_obj_set_style_radius(b, 12, 0); lv_obj_set_style_shadow_width(b, 0, 0);
+        lv_obj_t *l = label(b, &FM24, T.dim, opts[i]); lv_obj_center(l); lv_obj_add_event_cb(b, cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+    }
+    seg_style(s, sel); return s;
+}
+static int seg_index(lv_event_t *e) { return (int)(intptr_t)lv_event_get_user_data(e); }
+/* full-screen screen above everything, with a Back button */
+static lv_obj_t *sub_scr;
+static void sub_forget(void);
+static void sub_close(void) { if (sub_scr) { lv_obj_delete_async(sub_scr); sub_scr = NULL; } sub_forget(); }
+static void sub_close_cb(lv_event_t *e) { (void)e; sub_close(); }
+static lv_obj_t *sub_open(const char *title) {
+    sub_close(); sub_scr = box(lv_layer_top(), W, H, T.bg, 0); lv_obj_set_style_radius(sub_scr, 0, 0);
+    lv_obj_add_flag(sub_scr, LV_OBJ_FLAG_SCROLLABLE); lv_obj_set_scroll_dir(sub_scr, LV_DIR_VER);
+    lv_obj_set_flex_flow(sub_scr, LV_FLEX_FLOW_COLUMN); lv_obj_set_flex_align(sub_scr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_row(sub_scr, 14, 0); lv_obj_set_style_pad_top(sub_scr, 24, 0); lv_obj_set_style_pad_bottom(sub_scr, 60, 0);
+    lv_obj_t *top = clear_box(sub_scr, 660, 84); lv_obj_set_flex_flow(top, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(top, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
+    lv_obj_set_style_pad_column(top, 12, 0);
+    lv_obj_t *bk = clear_box(top, 84, 84); lv_obj_add_flag(bk, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(bk, sub_close_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *bl = label(bk, &FM36, T.fg, LV_SYMBOL_LEFT); lv_obj_center(bl);
+    label(top, &FM36, T.fg, title);
+    return sub_scr;
+}
+
+/* ===================== Now playing ===================== */
+static lv_obj_t *pl_pill, *pl_dot, *pl_chain, *pl_pure;
+static int pure_on;
+/* live engine state from /run/zm2/dsp (tmpfs, cheap) */
+static int r_dsee; static char r_in_fmt[24], r_out_dev[8]; static unsigned r_in_rate, r_out_rate;
+static void read_dsp_run(void) {
+    char b[512]; r_dsee = 0; r_in_fmt[0] = r_out_dev[0] = 0; r_in_rate = r_out_rate = 0;
+    if (read_file("/run/zm2/dsp", b, sizeof b) <= 0) return;
+    char *x;
+    if ((x = strstr(b, "dsee_active="))) r_dsee = atoi(x + 12);
+    if ((x = strstr(b, "\ninput="))) sscanf(x + 7, "%23s %u", r_in_fmt, &r_in_rate);
+    if ((x = strstr(b, "\noutput="))) sscanf(x + 8, "%7s %u", r_out_dev, &r_out_rate);
+}
+static void fmt_q(char *b, size_t n, const char *f, unsigned r) {
+    if (!f || !f[0] || !r || f[0] == '-') { snprintf(b, n, "-"); return; }
+    if (!strncmp(f, "DSD_U8", 6)) snprintf(b, n, "DSD%u", r * 8 / 44100);
+    else if (!strncmp(f, "DSD_U16", 7)) snprintf(b, n, "DSD%u", r * 16 / 44100);
+    else if (!strncmp(f, "DSD_U32", 7)) snprintf(b, n, "DSD%u", r * 32 / 44100);
+    else { const char *bits = !strncmp(f, "S16", 3) ? "16" : !strncmp(f, "S24", 3) ? "24" : "32";
+           if (r % 1000) snprintf(b, n, "%.1f kHz / %s bit", r / 1000.0, bits); else snprintf(b, n, "%u kHz / %s bit", r / 1000, bits); }
+}
+static void rate_q(char *b, size_t n, unsigned r) { if (r % 1000) snprintf(b, n, "%.1f kHz", r / 1000.0); else snprintf(b, n, "%u kHz", r / 1000); }
+static int enhanced(const state_t *t) { return t->open && ((g_dsp_active && r_dsee) || t->open == 2); }
+static void source_fmt(const state_t *t, char *b, size_t n) {   /* what the source sends */
+    if (g_dsp_active && r_in_rate) fmt_q(b, n, r_in_fmt, r_in_rate); else fmt_q(b, n, t->fmt, t->rate);
+}
+static void pill_update(const state_t *t) {
+    if (!pl_pill) return;
+    char f[48]; int en = enhanced(t);
+    if (!t->open) { lv_label_set_text(lv_obj_get_child(pl_pill, 1), t->source[0] ? "Paused" : "Nothing playing"); lv_label_set_text(pl_chain, ""); lv_obj_set_style_bg_color(pl_dot, T.dim, 0); return; }
+    source_fmt(t, f, sizeof f); lv_label_set_text(lv_obj_get_child(pl_pill, 1), f);
+    lv_label_set_text(pl_chain, en ? (g_dsp_active && r_dsee ? "DSEE Ultimate" : "DSD Remastering") : "Bit-perfect");
+    lv_color_t c = en ? T.accent : T.good; lv_obj_set_style_text_color(pl_chain, c, 0); lv_obj_set_style_bg_color(pl_dot, c, 0);
+}
+static void pure_style(void) {
+    if (!pl_pure) return;
+    lv_obj_set_style_bg_opa(pl_pure, pure_on ? LV_OPA_COVER : LV_OPA_TRANSP, 0); lv_obj_set_style_bg_color(pl_pure, T.accent, 0);
+    lv_obj_set_style_border_color(pl_pure, pure_on ? T.accent : T.line, 0);
+    lv_obj_set_style_text_color(lv_obj_get_child(pl_pure, 0), pure_on ? T.accent_fg : T.dim, 0);
+}
+static const char *src_key(const char *s) {
+    return !strcmp(s, "Roon") ? "roon" : !strcmp(s, "Spotify") ? "spotify" : !strcmp(s, "AirPlay") ? "airplay" : !strcmp(s, "UPnP") ? "upnp"
+         : !strcmp(s, "HQPlayer") ? "hqplayer" : !strcmp(s, "PGGB") ? "pggb" : "";
+}
+static void sound_pure_update(void);
+static void pure_cb(lv_event_t *e) {
+    (void)e;
+    if (!pure_on) {
+        state_t t; pthread_mutex_lock(&SM); t = S; pthread_mutex_unlock(&SM);
+        char c[160]; snprintf(c, sizeof c, CTL " pure on %s", t.open ? src_key(t.source) : ""); job_post(JOB_PURE, c);
+        pure_on = 1; show_overlay("Pure Play on");
+    } else { job_post(JOB_PURE, CTL " pure off"); pure_on = 0; show_overlay("Pure Play off"); }
+    pure_style(); sound_pure_update();
+}
+static void vol_sl_cb(lv_event_t *e) {
+    int v = lv_slider_get_value(lv_event_get_target(e)); int lim = vol_limit(); if (v > lim) v = lim;
+    vol = v; ctl_set("master volume", v, 0); lv_label_set_text_fmt(pl_vol_lbl, "%d", v);
+}
+
+/* ---- signal path sheet ---- */
+static lv_obj_t *sp_obj, *sp_body;
+static void sp_close(void) { if (sp_obj) { lv_obj_delete_async(sp_obj); sp_obj = sp_body = NULL; } }
+static void sp_close_cb(lv_event_t *e) { (void)e; sp_close(); }
+static void sp_bg_cb(lv_event_t *e) { if (lv_event_get_target(e) == sp_obj) sp_close(); }
+static lv_obj_t *dot(lv_obj_t *p, int d, lv_color_t c) { lv_obj_t *o = box(p, d, d, c, 0); lv_obj_set_style_radius(o, LV_RADIUS_CIRCLE, 0); return o; }
+static void sp_stage(lv_obj_t *p, const char *name, const char *fmt, const char *nt, lv_color_t c, int first, int last) {
+    const int RH = 108;   /* fixed row: the rail is drawn with plain boxes */
+    lv_obj_t *r = clear_box(p, W - 88, RH);
+    if (!first) { lv_obj_t *a = box(r, 2, 18, T.line, 0); lv_obj_set_style_radius(a, 0, 0); lv_obj_set_pos(a, 7, 0); }
+    lv_obj_t *d = dot(r, 16, c); lv_obj_set_pos(d, 0, 18);
+    if (!last) { lv_obj_t *b = box(r, 2, RH - 34, T.line, 0); lv_obj_set_style_radius(b, 0, 0); lv_obj_set_pos(b, 7, 34); }
+    lv_obj_t *n = label(r, &FM28, T.fg, name); lv_obj_set_pos(n, 38, 6);
+    lv_obj_t *f = label(r, &FM20, T.dim, fmt); lv_obj_align(f, LV_ALIGN_TOP_RIGHT, 0, 12);
+    lv_obj_t *dl = label(r, &FM20, T.dim, nt); lv_obj_set_width(dl, W - 88 - 38); lv_label_set_long_mode(dl, LV_LABEL_LONG_DOT); lv_obj_set_pos(dl, 38, 48);
+}
+static const char *src_note(const char *s) {
+    return !strcmp(s, "Spotify") ? "Spotify Connect" : !strcmp(s, "Roon") ? "From Roon" : !strcmp(s, "AirPlay") ? "Kept in time with the sender, no resampling"
+         : !strcmp(s, "UPnP") ? "UPnP / DLNA renderer" : !strcmp(s, "HQPlayer") ? "From HQPlayer, always bit-perfect" : !strcmp(s, "PGGB") ? "From PGGB, always bit-perfect" : "";
+}
+static void sp_fill(void) {
+    if (!sp_body) return;
+    lv_obj_clean(sp_body);
+    state_t t; pthread_mutex_lock(&SM); t = S; pthread_mutex_unlock(&SM); read_dsp_run();
+    int en = enhanced(&t); lv_color_t mc = en ? T.accent : T.good;
+    /* head */
+    lv_obj_t *hd = clear_box(sp_body, W - 88, 90);
+    label(hd, &FM36, T.fg, "Signal path");
+    lv_obj_t *q = clear_box(hd, 540, 34); lv_obj_align(q, LV_ALIGN_BOTTOM_LEFT, 0, 0); lv_obj_set_flex_flow(q, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(q, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(q, 10, 0);
+    dot(q, 12, t.open ? mc : T.dim);
+    label(q, &FM20, t.open ? mc : T.dim, !t.open ? "Idle" : pure_on ? "Pure Play: bit-perfect, quiet" : en ? "Enhanced by Sony DSP" : "Bit-perfect");
+    lv_obj_t *x = box(hd, 72, 72, T.line, 0); lv_obj_set_style_radius(x, LV_RADIUS_CIRCLE, 0); lv_obj_align(x, LV_ALIGN_TOP_RIGHT, 0, 0);
+    lv_obj_add_flag(x, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(x, sp_close_cb, LV_EVENT_CLICKED, NULL); lv_obj_center(label(x, &FM28, T.fg, LV_SYMBOL_CLOSE));
+    /* stages */
+    lv_obj_t *st = clear_box(sp_body, W - 88, LV_SIZE_CONTENT); lv_obj_set_flex_flow(st, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_top(st, 10, 0);
+    if (!t.open) {
+        sp_stage(st, "Nothing playing", "", "No processing runs while idle. Volume is set in the amplifier.", T.dim, 1, 1);
+    } else {
+        const char *name[6], *note_[6]; char fm[6][48]; lv_color_t col[6]; int n = 0;
+        source_fmt(&t, fm[n], sizeof fm[0]); name[n] = t.source[0] ? t.source : "Source"; note_[n] = src_note(t.source); col[n++] = T.good;
+        if (g_dsp_active && r_dsee) { rate_q(fm[n], sizeof fm[0], r_out_rate ? r_out_rate : t.rate); name[n] = "DSEE Ultimate"; note_[n] = "Sony, set for lossless music"; col[n++] = T.accent; }
+        if (t.open == 2) { snprintf(fm[n], sizeof fm[0], "DSD 11.2 MHz"); name[n] = "DSD Remastering"; note_[n] = "Sony's chip turns PCM into DSD"; col[n++] = T.accent; }
+        fmt_q(fm[n], sizeof fm[0], t.fmt, t.rate); name[n] = "S-Master HX"; note_[n] = en ? "Direct, no resampling" : "Bit-perfect, no processing"; col[n++] = T.good;
+        snprintf(fm[n], sizeof fm[0], "Volume %d", vol); name[n] = !strcmp(t.jack, "4.4") ? "4.4 mm balanced" : !strcmp(t.jack, "3.5") ? "3.5 mm" : "Headphone out";
+        note_[n] = "Volume set in the amplifier"; col[n++] = T.good;
+        for (int i = 0; i < n; i++) sp_stage(st, name[i], fm[i], note_[i], col[i], i == 0, i == n - 1);
+    }
+    /* engine health */
+    char b[512] = ""; long xr = 0, cl = 0, ce = 0; double dmax = 0; char *y;
+    if (read_file("/run/zm2/dsp-stats", b, sizeof b) > 0) {
+        if ((y = strstr(b, "out_xruns="))) xr = atol(y + 10); if ((y = strstr(b, "clipped="))) cl = atol(y + 8);
+        if ((y = strstr(b, "cap_errs="))) ce = atol(y + 9); if ((y = strstr(b, "dsee_max_ms="))) dmax = atof(y + 12); }
+    lv_obj_t *hl = box(sp_body, W - 88, LV_SIZE_CONTENT, T.panel, 0); lv_obj_set_style_radius(hl, 0, 0); lv_obj_set_style_pad_ver(hl, 18, 0);
+    lv_obj_set_style_border_side(hl, LV_BORDER_SIDE_TOP, 0); lv_obj_set_style_border_width(hl, 1, 0); lv_obj_set_style_border_color(hl, T.line, 0);
+    char h[200], ex[64]; int dm = (int)(dmax * 10 + 0.5);
+    if (pure_on) snprintf(ex, sizeof ex, "Audio core isolated"); else if (r_dsee) snprintf(ex, sizeof ex, "DSEE %d.%d ms per block", dm / 10, dm % 10); else snprintf(ex, sizeof ex, "Input errors %ld", ce);
+    snprintf(h, sizeof h, "Dropouts %ld     Clipping %ld     %s     High gain %s", xr, cl, ex, ctl_get("headphone smaster btl gain mode", 1) == 1 ? "on" : "off");
+    lv_obj_t *hlb = label(hl, &FM20, (xr || cl || ce) ? T.warn : T.dim, h); lv_obj_set_width(hlb, LV_PCT(100)); lv_label_set_long_mode(hlb, LV_LABEL_LONG_WRAP);
+    lv_obj_t *lg = box(sp_body, W - 88, 50, T.panel, 0); lv_obj_set_style_radius(lg, 0, 0); lv_obj_set_flex_flow(lg, LV_FLEX_FLOW_ROW);
+    lv_obj_set_flex_align(lg, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(lg, 10, 0);
+    lv_obj_set_style_border_side(lg, LV_BORDER_SIDE_TOP, 0); lv_obj_set_style_border_width(lg, 1, 0); lv_obj_set_style_border_color(lg, T.line, 0); lv_obj_set_style_pad_top(lg, 14, 0);
+    dot(lg, 10, T.good); label(lg, &FM20, T.dim, "Bit-perfect      "); dot(lg, 10, T.accent); label(lg, &FM20, T.dim, "Enhanced by Sony DSP");
+}
+static void sp_open_cb(lv_event_t *e) {
+    (void)e; sp_close();
+    sp_obj = lv_obj_create(lv_layer_top()); lv_obj_set_size(sp_obj, W, H); lv_obj_set_pos(sp_obj, 0, 0);
+    lv_obj_set_style_bg_color(sp_obj, lv_color_black(), 0); lv_obj_set_style_bg_opa(sp_obj, LV_OPA_60, 0);
+    lv_obj_set_style_border_width(sp_obj, 0, 0); lv_obj_set_style_radius(sp_obj, 0, 0); lv_obj_set_style_pad_all(sp_obj, 0, 0); lv_obj_remove_flag(sp_obj, LV_OBJ_FLAG_SCROLLABLE);
+    lv_obj_add_flag(sp_obj, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(sp_obj, sp_bg_cb, LV_EVENT_CLICKED, NULL);
+    sp_body = lv_obj_create(sp_obj); lv_obj_set_size(sp_body, W, LV_SIZE_CONTENT); lv_obj_align(sp_body, LV_ALIGN_BOTTOM_MID, 0, 0);
+    lv_obj_set_style_bg_color(sp_body, T.panel, 0); lv_obj_set_style_border_width(sp_body, 0, 0); lv_obj_set_style_radius(sp_body, 28, 0);
+    lv_obj_set_style_pad_hor(sp_body, 44, 0); lv_obj_set_style_pad_top(sp_body, 34, 0); lv_obj_set_style_pad_bottom(sp_body, 44, 0);
+    lv_obj_set_flex_flow(sp_body, LV_FLEX_FLOW_COLUMN); lv_obj_remove_flag(sp_body, LV_OBJ_FLAG_SCROLLABLE);
+    sp_fill();
+}
+
+static void build_player(lv_obj_t *p) {
+    pl_bg = p; lv_obj_set_style_bg_opa(p, LV_OPA_COVER, 0); lv_obj_remove_flag(p, LV_OBJ_FLAG_SCROLLABLE);
+    const int X = 56, CW = W - 2 * X;   /* content column */
+    pl_cover_ph = box(p, CW, 560, T.panel, 0); lv_obj_set_style_radius(pl_cover_ph, 18, 0); lv_obj_align(pl_cover_ph, LV_ALIGN_TOP_LEFT, X, 22);
+    lv_obj_add_flag(pl_cover_ph, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(pl_cover_ph, dbl_tap_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_center(label(pl_cover_ph, &FM48, T.dim, LV_SYMBOL_AUDIO));
+    pl_cover = lv_image_create(p); lv_obj_set_size(pl_cover, CW, 560); lv_obj_align(pl_cover, LV_ALIGN_TOP_LEFT, X, 22); lv_image_set_inner_align(pl_cover, LV_IMAGE_ALIGN_CENTER);
+    lv_obj_set_style_radius(pl_cover, 18, 0); lv_obj_set_style_clip_corner(pl_cover, true, 0);
+    lv_obj_add_flag(pl_cover, LV_OBJ_FLAG_HIDDEN | LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(pl_cover, dbl_tap_cb, LV_EVENT_CLICKED, NULL);
+    pl_title = label(p, &FM48, T.fg, ""); lv_obj_set_width(pl_title, CW); lv_label_set_long_mode(pl_title, LV_LABEL_LONG_SCROLL_CIRCULAR); lv_obj_align(pl_title, LV_ALIGN_TOP_LEFT, X, 610);
+    pl_artist = label(p, &FM28, T.dim, ""); lv_obj_set_width(pl_artist, CW); lv_label_set_long_mode(pl_artist, LV_LABEL_LONG_SCROLL_CIRCULAR); lv_obj_align(pl_artist, LV_ALIGN_TOP_LEFT, X, 672);
+    /* format pill (opens the signal path) + Pure Play */
+    lv_obj_t *row = clear_box(p, CW + 14, 60); lv_obj_align(row, LV_ALIGN_TOP_LEFT, X - 14, 724);
+    lv_obj_set_flex_flow(row, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(row, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(row, 14, 0);
+    pl_pill = box(row, 10, 60, T.panel, 0); lv_obj_set_flex_grow(pl_pill, 1); lv_obj_set_style_radius(pl_pill, 30, 0); lv_obj_set_style_pad_hor(pl_pill, 16, 0);
+    lv_obj_set_flex_flow(pl_pill, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(pl_pill, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(pl_pill, 12, 0);
+    lv_obj_add_flag(pl_pill, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(pl_pill, sp_open_cb, LV_EVENT_CLICKED, NULL);
+    pl_dot = dot(pl_pill, 12, T.dim); label(pl_pill, &FM20, T.dim, ""); pl_chain = label(pl_pill, &FM20, T.good, "");
+    lv_obj_t *sp = clear_box(pl_pill, 1, 1); lv_obj_set_flex_grow(sp, 1); label(pl_pill, &FM20, T.dim, LV_SYMBOL_RIGHT);
+    pl_pure = box(row, LV_SIZE_CONTENT, 60, T.accent, 2); lv_obj_set_style_radius(pl_pure, 30, 0); lv_obj_set_style_pad_hor(pl_pure, 22, 0);
+    lv_obj_add_flag(pl_pure, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(pl_pure, pure_cb, LV_EVENT_CLICKED, NULL);
+    lv_obj_t *pt = label(pl_pure, &FM20, T.dim, LV_SYMBOL_POWER "  Pure Play"); lv_obj_center(pt);
+    pure_style();
+    /* transport */
+    lv_obj_t *tr = clear_box(p, CW, 140); lv_obj_align(tr, LV_ALIGN_TOP_LEFT, X, 820); lv_obj_add_flag(tr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(tr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(tr, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(tr, 60, 0);
+    lv_obj_t *pv = button(tr, LV_SYMBOL_PREV, 100, 100, btn_cb, "prev", 0); lv_obj_set_style_bg_opa(pv, 0, 0); lv_obj_set_style_border_width(pv, 0, 0);
+    pl_play = button(tr, LV_SYMBOL_PLAY, 124, 124, btn_cb, "play", 1); lv_obj_set_style_radius(pl_play, LV_RADIUS_CIRCLE, 0); lv_obj_set_style_text_font(lv_obj_get_child(pl_play, 0), &FM36, 0);
+    lv_obj_t *nx = button(tr, LV_SYMBOL_NEXT, 100, 100, btn_cb, "next", 0); lv_obj_set_style_bg_opa(nx, 0, 0); lv_obj_set_style_border_width(nx, 0, 0);
+    /* volume */
+    lv_obj_t *vr = clear_box(p, CW, 70); lv_obj_align(vr, LV_ALIGN_TOP_LEFT, X, 990); lv_obj_add_flag(vr, LV_OBJ_FLAG_CLICKABLE);
+    lv_obj_set_flex_flow(vr, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(vr, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER); lv_obj_set_style_pad_column(vr, 24, 0);
+    label(vr, &FM28, T.dim, LV_SYMBOL_VOLUME_MAX);
+    pl_vol_sl = lv_slider_create(vr); lv_obj_set_height(pl_vol_sl, 12); lv_obj_set_flex_grow(pl_vol_sl, 1); lv_obj_set_style_pad_ver(pl_vol_sl, 0, 0);
+    lv_obj_set_style_bg_color(pl_vol_sl, T.line, 0); lv_obj_set_style_bg_color(pl_vol_sl, T.accent, LV_PART_INDICATOR); lv_obj_set_style_bg_color(pl_vol_sl, T.fg, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(pl_vol_sl, 12, LV_PART_KNOB); lv_obj_set_ext_click_area(pl_vol_sl, 28);
+    lv_obj_add_event_cb(pl_vol_sl, vol_sl_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    pl_vol_lbl = label(vr, &FM28, T.fg, ""); lv_obj_set_width(pl_vol_lbl, 60); lv_obj_set_style_text_align(pl_vol_lbl, LV_TEXT_ALIGN_RIGHT, 0);
+}
+
+/* ===================== Sound ===================== */
+static void shell_quote(char *dst, size_t n, const char *s);
+static void dsp_post(const char *args) { char c[400]; snprintf(c, sizeof c, CTL " dsp %s", args); job_post(JOB_DSPSET, c); }
+static lv_obj_t *dd_make(lv_obj_t *p, const char *opts, int w, int sel, lv_event_cb_t cb) {
+    lv_obj_t *d = lv_dropdown_create(p); lv_dropdown_set_options(d, opts); lv_obj_set_width(d, w); lv_dropdown_set_selected(d, sel);
+    lv_obj_set_style_text_font(d, &FM24, 0); lv_obj_set_style_text_font(lv_dropdown_get_list(d), &FM28, 0); lv_obj_set_style_pad_ver(lv_dropdown_get_list(d), 10, 0);
+    if (cb) lv_obj_add_event_cb(d, cb, LV_EVENT_VALUE_CHANGED, NULL); return d;
+}
+/* saved Sony settings, from "zm2ctl dsp get" (while Pure Play is on it reports the values Pure Play will put back) */
+static int d_dsee = 1, d_dyn, d_dsd, dsp_syncing; static char d_dcpl[12] = "off", d_vinyl[12] = "off";
+static lv_obj_t *hg_sw, *dsee_sw, *dcpl_val, *dyn_sw, *vinyl_val, *dsd_sw, *snd_note;
+static const char *DCPL_K[6] = {"a_low", "a_std", "a_high", "b_low", "b_std", "b_high"};
+static const char *VIN_K[5] = {"off", "standard", "arm", "turntable", "surface"}, *VIN_L[5] = {"Off", "Standard", "Arm resonance", "Turntable resonance", "Surface noise"};
+static void dcpl_text(char *b, size_t n) {
+    if (strlen(d_dcpl) != 5 && strlen(d_dcpl) != 6) { snprintf(b, n, "Off"); return; }
+    const char *s = d_dcpl + 2; snprintf(b, n, "Type %c, %s", d_dcpl[0] == 'b' ? 'B' : 'A', !strcmp(s, "low") ? "Low" : !strcmp(s, "high") ? "High" : "Standard");
+}
+static int vin_index(void) { for (int i = 0; i < 5; i++) if (!strcmp(d_vinyl, VIN_K[i])) return i; return 0; }
+static void sound_show(void) {
+    dsp_syncing = 1;
+    sw_set(dsee_sw, d_dsee); sw_set(dyn_sw, d_dyn); sw_set(dsd_sw, d_dsd);
+    char b[48]; dcpl_text(b, sizeof b); val_set(dcpl_val, b); val_set(vinyl_val, VIN_L[vin_index()]);
     dsp_syncing = 0;
 }
-static void dsp_stats_update(void) {   /* engine health since it started, from /run/zm2/dsp-stats */
-    if (!dsp_stats) return; FILE *f = fopen("/run/zm2/dsp-stats", "r"); if (!f) { lv_label_set_text(dsp_stats, "Engine health: no data yet"); return; }
-    char b[512] = ""; size_t n = fread(b, 1, sizeof b - 1, f); b[n] = 0; fclose(f);
-    long xr = 0, ce = 0, cl = 0, blocks = 0; double dmax = 0, peak = 0; long fa = 0, fb = 0, ft = 0; char *x;
-    if ((x = strstr(b, "out_xruns="))) xr = atol(x + 10); if ((x = strstr(b, "cap_errs="))) ce = atol(x + 9); if ((x = strstr(b, "clipped="))) cl = atol(x + 8);
-    if ((x = strstr(b, "dsee_max_ms="))) dmax = atof(x + 12); if ((x = strstr(b, "peak="))) peak = atof(x + 5); if ((x = strstr(b, "blocks="))) blocks = atol(x + 7);
-    if ((x = strstr(b, "fill="))) sscanf(x + 5, "%ld..%ld/%ld", &fa, &fb, &ft);
-    int ok = xr == 0 && ce == 0 && cl == 0;
-    char t[300]; int dm = (int)(dmax * 10 + 0.5), pk = (int)(peak * 100 + 0.5);
-    snprintf(t, sizeof t, "Engine health since start: %s\nDropouts %ld   Clipped %ld   Input errors %ld\nDSEE slowest block %d.%d ms (limit 23)   Peak %d%%\nBuffer %ld..%ld%%   Blocks %ld",
-             ok ? "clean" : "problems seen", xr, cl, ce, dm / 10, dm % 10, pk, ft ? fa * 100 / ft : 0, ft ? fb * 100 / ft : 0, blocks);
-    lv_label_set_text(dsp_stats, t); lv_obj_set_style_text_color(dsp_stats, ok ? T.good : T.warn, 0);
+static void sound_pure_update(void) {
+    lv_obj_t *o[5] = {dsee_sw, dcpl_val, dyn_sw, vinyl_val, dsd_sw};
+    for (int i = 0; i < 5; i++) if (o[i]) { if (pure_on) lv_obj_add_state(o[i], LV_STATE_DISABLED); else lv_obj_remove_state(o[i], LV_STATE_DISABLED);
+        lv_obj_set_style_opa(lv_obj_get_parent(o[i]), pure_on ? LV_OPA_50 : LV_OPA_COVER, 0); }
+    if (snd_note) lv_label_set_text(snd_note, pure_on
+        ? "Pure Play is on: Sony settings are paused and everything plays bit-perfect. Turn Pure Play off on the Now playing screen to bring them back."
+        : "Sony settings apply to Spotify, AirPlay and UPnP, and are paused while Pure Play is on. Roon, HQPlayer and PGGB always play bit-perfect. High gain and the volume limit apply to everything.");
+}
+static void dsp_apply_state(const char *out) {   /* parse "zm2ctl dsp get" */
+    char b[4096]; snprintf(b, sizeof b, "%s", out); int out3 = 0, pure = 0;
+    d_dsee = 0; d_dyn = 0; snprintf(d_dcpl, sizeof d_dcpl, "off"); snprintf(d_vinyl, sizeof d_vinyl, "off");
+    for (char *sv, *l = strtok_r(b, "\n", &sv); l; l = strtok_r(NULL, "\n", &sv)) {
+        char *v = strchr(l, '='); if (!v) continue; *v++ = 0;
+        if (!strcmp(l, "dsee")) d_dsee = atoi(v);
+        else if (!strcmp(l, "output") && !strchr(v, ' ')) out3 = !strcmp(v, "dev3");
+        else if (!strcmp(l, "dynnorm")) d_dyn = atoi(v);
+        else if (!strcmp(l, "dcpl")) snprintf(d_dcpl, sizeof d_dcpl, "%s", v);
+        else if (!strcmp(l, "vinyl")) snprintf(d_vinyl, sizeof d_vinyl, "%s", v);
+        else if (!strcmp(l, "pure")) pure = !strcmp(v, "on");
+    }
+    d_dsd = out3;
+    if (pure != pure_on) { pure_on = pure; pure_style(); sound_pure_update(); }
+    sound_show();
+}
+static void dsee_cb(lv_event_t *e) { if (dsp_syncing) return; d_dsee = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); dsp_post(d_dsee ? "set dsee 1" : "set dsee 0"); }
+static void dyn_cb(lv_event_t *e) { if (dsp_syncing) return; d_dyn = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); dsp_post(d_dyn ? "set dynnorm 1" : "set dynnorm 0"); }
+static void dsd_cb(lv_event_t *e) { if (dsp_syncing) return; d_dsd = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); dsp_post(d_dsd ? "set output dev3" : "set output dev0"); }
+static void gain_cb(lv_event_t *e) { int hi = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    ctl_set("headphone smaster btl gain mode", hi, 1); ctl_set("headphone smaster se gain mode", hi, 1); char b[4]; snprintf(b, sizeof b, "%d", hi); save_setting("high_gain", b); show_overlay(hi ? "High gain" : "Normal gain"); }
+static lv_obj_t *limit_slider;
+static void apply_limit(int v) { if (v < 20) v = 20; if (v > 120) v = 120; char b[8]; snprintf(b, sizeof b, "%d", v);
+    if (limit_path[0]) write_file(limit_path, b); save_setting("volume_limit", b);
+    if (set_limit_lbl) lv_label_set_text_fmt(set_limit_lbl, "%d of 120. Apps at full volume reach this level", v);
+    if (limit_slider && lv_slider_get_value(limit_slider) != v) lv_slider_set_value(limit_slider, v, LV_ANIM_OFF); if (vol > v) set_volume(v); else show_vol(); }
+static void limit_cb(lv_event_t *e) { apply_limit(lv_slider_get_value(lv_event_get_target(e))); }
+static void limit_drag_cb(lv_event_t *e) { if (set_limit_lbl) lv_label_set_text_fmt(set_limit_lbl, "%d of 120. Apps at full volume reach this level", (int)lv_slider_get_value(lv_event_get_target(e))); }
+static lv_obj_t *slider_make(lv_obj_t *p, int w, int lo, int hi, int v) {
+    lv_obj_t *s = lv_slider_create(p); lv_obj_set_size(s, w, 12); lv_slider_set_range(s, lo, hi); lv_slider_set_value(s, v, LV_ANIM_OFF);
+    lv_obj_set_style_bg_color(s, T.line, 0); lv_obj_set_style_bg_color(s, T.accent, LV_PART_INDICATOR); lv_obj_set_style_bg_color(s, T.fg, LV_PART_KNOB);
+    lv_obj_set_style_pad_all(s, 12, LV_PART_KNOB); lv_obj_set_ext_click_area(s, 24); return s;
+}
+
+/* DC Phase Linearizer detail */
+static lv_obj_t *dc_sw, *dc_type, *dc_str;
+static void dc_post(void) {
+    char a[64]; snprintf(a, sizeof a, "set dcpl %s", d_dcpl); dsp_post(a);
+    char b[48]; dcpl_text(b, sizeof b); val_set(dcpl_val, b);
+    int on = strcmp(d_dcpl, "off") != 0; lv_obj_t *g[2] = {dc_type, dc_str};
+    for (int i = 0; i < 2; i++) if (g[i]) { lv_obj_set_style_opa(g[i], on ? LV_OPA_COVER : LV_OPA_40, 0); if (on) lv_obj_remove_state(g[i], LV_STATE_DISABLED); else lv_obj_add_state(g[i], LV_STATE_DISABLED); }
+}
+static int dc_cur_type(void) { return d_dcpl[0] == 'b'; }
+static int dc_cur_str(void) { const char *s = strlen(d_dcpl) > 2 ? d_dcpl + 2 : "std"; return !strcmp(s, "low") ? 0 : !strcmp(s, "high") ? 2 : 1; }
+static void dc_sw_cb(lv_event_t *e) { int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    snprintf(d_dcpl, sizeof d_dcpl, "%s", on ? DCPL_K[dc_cur_type() * 3 + dc_cur_str()] : "off"); if (on && !strcmp(d_dcpl, "off")) snprintf(d_dcpl, sizeof d_dcpl, "a_std"); dc_post(); }
+static void dc_type_cb(lv_event_t *e) { if (!strcmp(d_dcpl, "off")) return; int t = seg_index(e); snprintf(d_dcpl, sizeof d_dcpl, "%s", DCPL_K[t * 3 + dc_cur_str()]); seg_style(dc_type, t); dc_post(); }
+static void dc_str_cb(lv_event_t *e) { if (!strcmp(d_dcpl, "off")) return; int s = seg_index(e); snprintf(d_dcpl, sizeof d_dcpl, "%s", DCPL_K[dc_cur_type() * 3 + s]); seg_style(dc_str, s); dc_post(); }
+static void sub_forget(void);
+static void dcpl_open_cb(lv_event_t *e) {
+    (void)e; if (pure_on) return; lv_obj_t *s = sub_open("DC Phase Linearizer");
+    note(s, "Shifts low-frequency phase the way an analogue amplifier does, for a fuller, warmer bass.");
+    lv_obj_t *r = row2(s, "On", NULL, NULL); dc_sw = sw_make(r, strcmp(d_dcpl, "off") != 0, dc_sw_cb, NULL);
+    section(s, "Type"); static const char *ty[2] = {"Type A", "Type B"}; dc_type = seg_make(s, 660, ty, 2, dc_cur_type(), dc_type_cb);
+    section(s, "Strength"); static const char *st[3] = {"Low", "Standard", "High"}; dc_str = seg_make(s, 660, st, 3, dc_cur_str(), dc_str_cb);
+    int on = strcmp(d_dcpl, "off") != 0; lv_obj_set_style_opa(dc_type, on ? LV_OPA_COVER : LV_OPA_40, 0); lv_obj_set_style_opa(dc_str, on ? LV_OPA_COVER : LV_OPA_40, 0);
+}
+/* Vinyl Processor detail */
+static lv_obj_t *vin_rows[5];
+static void vin_mark(void) { int k = vin_index(); for (int i = 0; i < 5; i++) if (vin_rows[i]) lv_label_set_text(lv_obj_get_child(vin_rows[i], 1), i == k ? LV_SYMBOL_OK : ""); }
+static void vin_cb(lv_event_t *e) { int i = (int)(intptr_t)lv_event_get_user_data(e); snprintf(d_vinyl, sizeof d_vinyl, "%s", VIN_K[i]);
+    char a[48]; snprintf(a, sizeof a, "set vinyl %s", VIN_K[i]); dsp_post(a); val_set(vinyl_val, VIN_L[i]); vin_mark(); }
+static void vinyl_open_cb(lv_event_t *e) {
+    (void)e; if (pure_on) return; lv_obj_t *s = sub_open("Vinyl Processor");
+    note(s, "Adds the character of a record player: the tone arm and turntable resonances and a little surface noise. Pick one, or Off.");
+    for (int i = 0; i < 5; i++) {
+        lv_obj_t *r = card(s, 100); lv_obj_add_flag(r, LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(r, vin_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i); vin_rows[i] = r;
+        lv_obj_t *l = label(r, &FM28, T.fg, VIN_L[i]); lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
+        lv_obj_t *m = label(r, &FM28, T.accent, ""); lv_obj_align(m, LV_ALIGN_RIGHT_MID, 0, 0);
+    }
+    vin_mark();
 }
 static void build_sound(lv_obj_t *p) {
-    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN); lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(p, 16, 0); lv_obj_set_style_pad_top(p, 20, 0); lv_obj_set_style_pad_bottom(p, MINI_H + 30, 0);
-    lv_obj_t *c = card(p, LV_SIZE_CONTENT);
-    lv_obj_t *h = label(c, &FM24, T.dim, "Signal path"); lv_obj_align(h, LV_ALIGN_TOP_LEFT, 0, 0);
-    snd_status = label(c, &FM28, T.good, "IDLE"); lv_obj_align(snd_status, LV_ALIGN_TOP_RIGHT, 0, -2);
-    snd_detail = label(c, &FM20, T.fg, ""); lv_obj_set_width(snd_detail, 616); lv_label_set_long_mode(snd_detail, LV_LABEL_LONG_WRAP); lv_obj_set_style_pad_top(snd_detail, 48, 0); lv_obj_set_style_text_line_space(snd_detail, 4, 0);
-    section(p, "Processing");
-    for (int i = 0; i < 3; i++) { lv_obj_t *r = row_with_switch(p, ROUTE_LABEL[i], 0, route_cb); route_sw[i] = lv_obj_get_child(r, 1); lv_obj_set_user_data(route_sw[i], (void *)(intptr_t)i); }
-    dsp_sw = route_sw[0];
-    dsp_state = label(p, &FM20, T.accent, ""); lv_obj_set_width(dsp_state, 640); lv_label_set_long_mode(dsp_state, LV_LABEL_LONG_WRAP);
-    dsp_stats = label(p, &FM20, T.good, "Engine health: no data yet"); lv_obj_set_width(dsp_stats, 640); lv_label_set_long_mode(dsp_stats, LV_LABEL_LONG_WRAP);
-    lv_obj_t *n = label(p, &FM20, T.dim, "Switched on: that source plays through the DSP engine (DSEE when ready, EQ, crossfeed, tube, remaster). Off: pure, bit-perfect. Roon: pick the \"Loopback\" output in Roon for DSP. HQPlayer, PGGB and native DSD always play pure. A change applies from the next play or track.");
-    lv_obj_set_width(n, 640); lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
-    section(p, "Engine settings");
-    dsp_box = clear_box(p, 660, LV_SIZE_CONTENT); lv_obj_set_flex_flow(dsp_box, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(dsp_box, 14, 0);
-    { lv_obj_t *r = row_with_switch(dsp_box, "DSEE Ultimate", 0, dsee_cb); dsee_sw = lv_obj_get_child(r, 1); }
-    lv_obj_t *dn = label(dsp_box, &FM20, T.dim, "Sony's own DSEE Ultimate, restoring detail above the source's cut-off and upscaling 44.1/48 kHz to 176.4/192 kHz. Applies to sources routed through the engine.");
-    lv_obj_set_width(dn, 640); lv_label_set_long_mode(dn, LV_LABEL_LONG_WRAP);
-    { static const char *hl[3] = {"Spotify is", "AirPlay is", "UPnP is"};
-      for (int i = 0; i < 3; i++) { hint_dd[i] = dd_row(dsp_box, hl[i], "Lossless\nLossy\nAAC 256\nMP3\nFun", 260); lv_obj_set_user_data(hint_dd[i], (void *)(intptr_t)(i + 1)); } }
-    lv_obj_t *hn = label(dsp_box, &FM20, T.dim, "Tells DSEE what it is restoring, using Sony's own tunings. Lossless: gentle, adds only above 20 kHz. Lossy: strong rebuild from 15 kHz up (what Sony's Android applies to streaming apps). Fun: the Lossy tuning on everything, hi-res included.");
-    lv_obj_set_width(hn, 640); lv_label_set_long_mode(hn, LV_LABEL_LONG_WRAP);
-    dsp_out = dd_row(dsp_box, "Output", "Direct (DEV0)\nDSD Remaster", 300);
-    dsp_up = dd_row(dsp_box, "Upsample", "Off\n2x\n4x\n8x", 200);
-    lv_obj_t *un = label(dsp_box, &FM20, T.dim, "DSD Remaster upsamples to 352.8/384 kHz and the ZM2's FPGA turns it into DSD. Upsample applies to the Direct output only.");
-    lv_obj_set_width(un, 640); lv_label_set_long_mode(un, LV_LABEL_LONG_WRAP);
-    dsp_eq = dd_row(dsp_box, "EQ", "Off", 380);
-    button(dsp_box, LV_SYMBOL_DOWNLOAD "  Find AutoEQ profile", 660, 76, aq_open_cb, NULL, 0);
-    dsp_xf = dd_row(dsp_box, "Crossfeed", "Off\nLight\nMedium\nStrong", 240);
-    dsp_tube = dd_row(dsp_box, "Tube", "Off\nWarm\nTriode\nPentode", 240);
+    col_page(p);
+    section(p, "Output");
+    lv_obj_t *r = row2(p, "High gain", "More drive for hard-to-drive headphones", NULL);
+    hg_sw = sw_make(r, ctl_get("headphone smaster btl gain mode", 1) == 1, gain_cb, NULL);
+    lv_obj_t *lc = card(p, LV_SIZE_CONTENT); lv_obj_set_flex_flow(lc, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(lc, 6, 0);
+    label(lc, &FM28, T.fg, "Volume limit");
+    set_limit_lbl = label(lc, &FM20, T.dim, ""); lv_label_set_text_fmt(set_limit_lbl, "%d of 120. Apps at full volume reach this level", vol_limit());
+    lv_obj_t *gap = clear_box(lc, 10, 14); (void)gap;
+    limit_slider = slider_make(lc, 600, 20, 120, vol_limit());
+    lv_obj_add_event_cb(limit_slider, limit_cb, LV_EVENT_RELEASED, NULL); lv_obj_add_event_cb(limit_slider, limit_drag_cb, LV_EVENT_VALUE_CHANGED, NULL);
+    clear_box(lc, 10, 14);
+    section(p, "Sony sound settings");
+    r = row2(p, "DSEE Ultimate", "Restores detail lost in compressed and CD-quality music", NULL); dsee_sw = sw_make(r, d_dsee, dsee_cb, NULL);
+    r = row2(p, "DC Phase Linearizer", "Low-end feel of an analogue amplifier", NULL); dcpl_val = val_btn(r, "Off", dcpl_open_cb, NULL);
+    r = row2(p, "Dynamic Normalizer", "Evens out loudness between tracks", NULL); dyn_sw = sw_make(r, d_dyn, dyn_cb, NULL);
+    r = row2(p, "Vinyl Processor", "Sound of a record player", NULL); vinyl_val = val_btn(r, "Off", vinyl_open_cb, NULL);
+    r = row2(p, "DSD Remastering", "Converts music to DSD 11.2 MHz before the amplifier", NULL); dsd_sw = sw_make(r, d_dsd, dsd_cb, NULL);
+    snd_note = note(p, "");
+    sound_show(); sound_pure_update();
     job_post(JOB_DSP, CTL " dsp get");
+}
+
+/* ===================== Sources ===================== */
+static lv_obj_t *key_dlg, *key_ta, *key_lbl, *key_btn;
+static int spotify_key_set(void) { char b[2048]; if (read_file("/etc/soloist/env", b, sizeof b) <= 0) return 0; char *k = strstr(b, "SOLOIST_API_KEY="); return k && k[16] && k[16] != '\n' && k[16] != '"'; }
+static void key_show(void) { if (!key_lbl) return; int s = spotify_key_set(); lv_label_set_text(key_lbl, s ? "Saved on the player" : "Not set. Spotify needs your own Soloist API key"); val_set(key_btn, s ? "Change" : "Add"); }
+static void key_close(void) { if (key_dlg) { lv_obj_delete_async(key_dlg); key_dlg = key_ta = NULL; } }
+static int key_save(const char *k) {
+    size_t n = strlen(k); if (n < 8 || n > 128) return -1;
+    for (size_t i = 0; i < n; i++) if (!(k[i] == '_' || k[i] == '-' || (k[i] >= '0' && k[i] <= '9') || (k[i] >= 'a' && k[i] <= 'z') || (k[i] >= 'A' && k[i] <= 'Z'))) return -1;
+    char old[2048] = "", out[2600]; if (read_file("/etc/soloist/env", old, sizeof old) <= 0) snprintf(old, sizeof old, "SOLOIST_NAME=\"ZM2\"\n");
+    size_t o = (size_t)snprintf(out, sizeof out, "SOLOIST_API_KEY=%s\n", k);
+    for (char *sv, *l = strtok_r(old, "\n", &sv); l; l = strtok_r(NULL, "\n", &sv)) if (strncmp(l, "SOLOIST_API_KEY=", 16) && o < sizeof out - 2) o += (size_t)snprintf(out + o, sizeof out - o, "%s\n", l);
+    mkdir("/etc/soloist", 0755); int fd = open("/etc/soloist/env.t", O_WRONLY | O_CREAT | O_TRUNC, 0600); if (fd < 0) return -1;
+    if (write(fd, out, strlen(out)) < 0) { close(fd); return -1; } fsync(fd); close(fd); rename("/etc/soloist/env.t", "/etc/soloist/env");
+    job_post(JOB_NONE, "systemctl is-enabled -q soloist && systemctl restart soloist"); return 0;
+}
+static void key_kb_cb(lv_event_t *e) {
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_READY) { char k[160]; snprintf(k, sizeof k, "%s", lv_textarea_get_text(key_ta)); key_close();
+        if (!k[0]) return; show_overlay(key_save(k) ? "Key not valid" : "Key saved"); key_show(); }
+    else if (c == LV_EVENT_CANCEL) key_close();
+}
+static void key_open_cb(lv_event_t *e) {
+    (void)e; key_dlg = box(lv_layer_top(), W, H, T.bg, 0); lv_obj_set_style_radius(key_dlg, 0, 0);
+    lv_obj_t *t = label(key_dlg, &FM28, T.fg, "Soloist API key"); lv_obj_align(t, LV_ALIGN_TOP_LEFT, 30, 120);
+    key_ta = lv_textarea_create(key_dlg); lv_textarea_set_one_line(key_ta, true); lv_obj_set_width(key_ta, 660); lv_obj_align(key_ta, LV_ALIGN_TOP_MID, 0, 180);
+    lv_textarea_set_password_mode(key_ta, true);
+    lv_obj_t *k = lv_keyboard_create(key_dlg); lv_keyboard_set_textarea(k, key_ta); big_keyboard(k, key_ta); lv_obj_add_event_cb(k, key_kb_cb, LV_EVENT_ALL, NULL);
+    lv_obj_t *h = label(key_dlg, &FM20, T.dim, "Press " LV_SYMBOL_OK " to save, " LV_SYMBOL_KEYBOARD " to cancel. Stored only on the player, readable by root.");
+    lv_obj_set_width(h, 660); lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP); lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 270);
 }
 static int pending_off = -1;
 static void off_confirm_cb(lv_event_t *e) {
@@ -677,27 +902,19 @@ static void off_confirm_cb(lv_event_t *e) {
 }
 static void src_sw_cb(lv_event_t *e) {
     int i = (int)(intptr_t)lv_event_get_user_data(e); int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
-    if (!on) {
-        pending_off = i; char q[96]; snprintf(q, sizeof q, "Turn off %s?", SRC_LABEL[i]);
-        big_confirm(q, "Turn off", "Cancel", off_confirm_cb, NULL); return;
-    }
-    char cmd[128]; snprintf(cmd, sizeof cmd, CTL " service %s %s", on ? "on" : "off", SRC_NAMES[i]); job_post(JOB_SERVICE, cmd);
-    lv_label_set_text(src_state[i], on ? "Starting..." : "Stopping...");
+    if (!on) { pending_off = i; char q[96]; snprintf(q, sizeof q, "Turn off %s?", SRC_LABEL[i]); big_confirm(q, "Turn off", "Cancel", off_confirm_cb, NULL); return; }
+    char cmd[128]; snprintf(cmd, sizeof cmd, CTL " service on %s", SRC_NAMES[i]); job_post(JOB_SERVICE, cmd);
+    lv_label_set_text(src_state[i], "Starting...");
 }
 static void build_sources(lv_obj_t *p) {
-    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN); lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(p, 14, 0); lv_obj_set_style_pad_top(p, 20, 0); lv_obj_set_style_pad_bottom(p, MINI_H + 20, 0);
-    section(p, "Streaming services");
+    col_page(p);
     for (int i = 0; i < 6; i++) {
-        lv_obj_t *c = card(p, 112); src_rows[i] = c;
-        lv_obj_t *n = label(c, &FM28, T.fg, SRC_LABEL[i]); lv_obj_align(n, LV_ALIGN_TOP_LEFT, 0, -4);
-        src_state[i] = label(c, &FM20, T.dim, ""); lv_obj_align(src_state[i], LV_ALIGN_BOTTOM_LEFT, 0, 4);
-        src_sw[i] = lv_switch_create(c); lv_obj_set_size(src_sw[i], 100, 52); lv_obj_align(src_sw[i], LV_ALIGN_RIGHT_MID, 0, 0);
-        lv_obj_set_style_bg_color(src_sw[i], T.accent, LV_PART_INDICATOR | LV_STATE_CHECKED);
-        lv_obj_add_event_cb(src_sw[i], src_sw_cb, LV_EVENT_VALUE_CHANGED, (void *)(intptr_t)i);
+        lv_obj_t *r = row2(p, SRC_LABEL[i], "", &src_state[i]); src_rows[i] = r;
+        src_sw[i] = sw_make(r, 0, src_sw_cb, (void *)(intptr_t)i);
     }
-    lv_obj_t *n = label(p, &FM20, T.dim, "Only one service can play at a time. Spotify hands the output back 3 s after it stops.");
-    lv_obj_set_width(n, 640); lv_label_set_long_mode(n, LV_LABEL_LONG_WRAP);
+    note(p, "Only one source plays at a time. Roon Bridge, HQPlayer NAA, PGGB and Spotify download from their makers the first time you switch them on.");
+    section(p, "Spotify");
+    lv_obj_t *r = row2(p, "Soloist API key", "", &key_lbl); key_btn = val_btn(r, "Change", key_open_cb, NULL); key_show();
 }
 
 /* ---- Wi-Fi screen ---- */
@@ -778,22 +995,20 @@ static void build_wifi_screen(void) {
     wifi_saved = clear_box(wifi_scr, 660, LV_SIZE_CONTENT); lv_obj_set_flex_flow(wifi_saved, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(wifi_saved, 10, 0);
 }
 
-/* ---- settings ---- */
+
+/* ===================== Settings ===================== */
 static void wifi_open_cb(lv_event_t *e) { lv_obj_remove_flag(wifi_scr, LV_OBJ_FLAG_HIDDEN); lv_obj_move_foreground(wifi_scr); wifi_scan_cb(e); }
+static lv_obj_t *pw_seg, *pw_desc, *set_wifi_sub, *bat_row_lbl;
+static const char *PW_DESC[3] = {
+    "Battery: normal charging when USB is connected. The light shows charging.",
+    "Care: Sony's gentler charge limit, for a longer battery life.",
+    "Direct DC: with USB connected, USB runs the player and the battery waits as backup. The light stays off." };
 static void power_cb(lv_event_t *e) {
-    int i = (int)(intptr_t)lv_event_get_user_data(e); static const char *m[3] = {"battery", "care", "directdc"};
+    int i = seg_index(e); static const char *m[3] = {"battery", "care", "directdc"};
     char cmd[96]; snprintf(cmd, sizeof cmd, CTL " power set %s", m[i]); job_post(JOB_POWER, cmd); cur_power = i;
-    for (int k = 0; k < 3; k++) { lv_obj_set_style_bg_color(pw_btns[k], k == i ? T.accent : T.panel, 0); lv_obj_set_style_text_color(lv_obj_get_child(pw_btns[k], 0), k == i ? T.accent_fg : T.fg, 0); }
+    seg_style(pw_seg, i); lv_label_set_text(pw_desc, PW_DESC[i]);
 }
-static void led_cb(lv_event_t *e) { int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED); job_post(JOB_LED, on ? CTL " led set auto" : CTL " led set off"); }
 static void bl_cb(lv_event_t *e) { bright = lv_slider_get_value(lv_event_get_target(e)); char b[8]; snprintf(b, sizeof b, "%d", bright); write_file(BL "/brightness", b); save_setting("brightness", b); }
-static lv_obj_t *limit_slider;
-static void apply_limit(int v) { if (v < 20) v = 20; if (v > 120) v = 120; char b[8]; snprintf(b, sizeof b, "%d", v);
-    if (limit_path[0]) write_file(limit_path, b); save_setting("volume_limit", b); lv_label_set_text_fmt(set_limit_lbl, "Volume limit: %d of 120 (apps at 100%% reach this)", v);
-    if (limit_slider && lv_slider_get_value(limit_slider) != v) lv_slider_set_value(limit_slider, v, LV_ANIM_OFF); if (vol > v) set_volume(v); else show_vol(); }
-static void limit_cb(lv_event_t *e) { apply_limit(lv_slider_get_value(lv_event_get_target(e))); }
-static void gain_cb(lv_event_t *e) { int hi = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
-    ctl_set("headphone smaster btl gain mode", hi, 1); ctl_set("headphone smaster se gain mode", hi, 1); char b[4]; snprintf(b, sizeof b, "%d", hi); save_setting("high_gain", b); show_overlay(hi ? "High gain" : "Normal gain"); }
 static void sleep_cb(lv_event_t *e) { static const int v[] = {30, 60, 300, 0}; int i = lv_dropdown_get_selected(lv_event_get_target(e)); sleep_after = v[i]; char b[8]; snprintf(b, sizeof b, "%d", v[i]); save_setting("screen_off", b); }
 static void build_all(void);
 /* Time zone: /etc/localtime points at the zone file (what timedatectl does), then tzset() so the clock follows at once */
@@ -830,18 +1045,7 @@ static void ask_cb(lv_event_t *e) {
     const char *q = !strcmp(w, "android") ? "Restart into Sony's Android?" : !strcmp(w, "reboot") ? "Restart?" : "Power off?";
     big_confirm(q, "Yes", "No", confirm_cb, (void *)w);
 }
-static lv_obj_t *row_with_switch(lv_obj_t *p, const char *txt, int on, lv_event_cb_t cb) {
-    lv_obj_t *r = card(p, 100); lv_obj_t *l = label(r, &FM28, T.fg, txt); lv_obj_align(l, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *s = lv_switch_create(r); lv_obj_set_size(s, 100, 52); lv_obj_align(s, LV_ALIGN_RIGHT_MID, 0, 0); lv_obj_set_style_bg_color(s, T.accent, LV_PART_INDICATOR | LV_STATE_CHECKED);
-    if (on) lv_obj_add_state(s, LV_STATE_CHECKED); lv_obj_add_event_cb(s, cb, LV_EVENT_VALUE_CHANGED, NULL); return r;
-}
-/* ---- battery metrics + quiet mode ---- */
-static lv_obj_t *bat_big, *bat_left, *bat_detail, *bat_tbl, *bat_note, *quiet_sw, *quiet_lbl;
-static int quiet_on = 1;
-static void quiet_cb(lv_event_t *e) {
-    quiet_on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
-    job_post(JOB_NONE, quiet_on ? CTL " quiet set on" : CTL " quiet set off");
-}
+static lv_obj_t *bat_big, *bat_left, *bat_detail, *bat_tbl, *bat_note;
 static void bat_reset_do(lv_event_t *e) {
     lv_obj_t *btn = lv_event_get_target(e); if (!strcmp(lv_label_get_text(lv_obj_get_child(btn, 0)), "Clear")) job_post(JOB_NONE, CTL " bat reset"); sheet_close();
 }
@@ -889,89 +1093,79 @@ static int web_on(void) { return access("/etc/systemd/system/multi-user.target.w
 static void web_label_update(void) {
     if (!web_lbl) return; char pin[16] = ""; read_file("/etc/zm2/web-pin", pin, sizeof pin); pin[strcspn(pin, "\n")] = 0;
     char ip[32]; pthread_mutex_lock(&SM); snprintf(ip, sizeof ip, "%s", S.ip); pthread_mutex_unlock(&SM);
-    if (web_on() && pin[0]) lv_label_set_text_fmt(web_lbl, "On. In a browser on the same Wi-Fi open http://zm2.local (or http://%s) and enter PIN %s.", ip[0] ? ip : "-", pin);
-    else lv_label_set_text(web_lbl, "Off. When on, a phone or computer on your Wi-Fi can see what's playing, control playback and volume, and change settings in a browser, after entering a PIN shown here.");
+    if (web_on() && pin[0]) lv_label_set_text_fmt(web_lbl, "Open http://zm2.local (or http://%s) in a browser on this Wi-Fi and enter PIN %s.", ip[0] ? ip : "-", pin);
+    else lv_label_set_text(web_lbl, "Control the player from a phone or computer browser on your Wi-Fi. A PIN shown here pairs it.");
 }
 static void web_cb(lv_event_t *e) {
     int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
     job_post(JOB_NONE, on ? CTL " web on" : CTL " web off"); if (web_lbl) lv_label_set_text(web_lbl, on ? "Starting..." : "Off.");
 }
-static void build_settings(lv_obj_t *p) {
-    lv_obj_set_flex_flow(p, LV_FLEX_FLOW_COLUMN); lv_obj_set_flex_align(p, LV_FLEX_ALIGN_START, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    lv_obj_set_style_pad_row(p, 14, 0); lv_obj_set_style_pad_top(p, 20, 0); lv_obj_set_style_pad_bottom(p, MINI_H + 30, 0);
-    section(p, "Wi-Fi");
-    lv_obj_t *wc = card(p, 110); set_wifi_lbl = label(wc, &FM24, T.fg, ""); lv_obj_align(set_wifi_lbl, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *wb = button(wc, "Change", 170, 70, wifi_open_cb, NULL, 1); lv_obj_align(wb, LV_ALIGN_RIGHT_MID, 0, 0);
-    section(p, "Power");
-    lv_obj_t *pc = card(p, LV_SIZE_CONTENT);
-    static const char *pn[3] = {"Battery", "Care", "Direct DC"};
-    for (int i = 0; i < 3; i++) { pw_btns[i] = button(pc, pn[i], 196, 80, power_cb, (void *)(intptr_t)i, i == cur_power); lv_obj_align(pw_btns[i], LV_ALIGN_TOP_LEFT, i * 210, 0); }
-    set_power_lbl = label(p, &FM24, T.fg, ""); lv_obj_set_width(set_power_lbl, 640); lv_label_set_long_mode(set_power_lbl, LV_LABEL_LONG_WRAP);
-    lv_obj_t *pd = label(pc, &FM20, T.dim, "Battery: normal charging.  Care: Sony's gentler charge limit.  Direct DC: with USB power connected, charging stops and USB runs the player; the battery stays connected as a backup.");
-    lv_obj_set_width(pd, 616); lv_label_set_long_mode(pd, LV_LABEL_LONG_WRAP); lv_obj_set_style_pad_top(pd, 100, 0);
-    lv_obj_t *ln = label(p, &FM20, T.dim, "The light on the ZM2 is the charger's own indicator: on while charging, off in Direct DC and on battery.");
-    lv_obj_set_width(ln, 640); lv_label_set_long_mode(ln, LV_LABEL_LONG_WRAP);
-    section(p, "Battery");
-    lv_obj_t *bc0 = card(p, LV_SIZE_CONTENT);
+static void bat_row_update(void) {
+    if (!bat_row_lbl) return; char b[4096], lvl[8], hl[12], onl[4], mode[16], src[48];
+    if (read_file("/run/zm2/bat", b, sizeof b) <= 0) { lv_label_set_text(bat_row_lbl, "Battery service not running"); return; }
+    kv(b, "level", lvl, sizeof lvl); kv(b, "hours_left", hl, sizeof hl); kv(b, "online", onl, sizeof onl); kv(b, "mode", mode, sizeof mode); kv(b, "source", src, sizeof src);
+    if (atoi(onl)) lv_label_set_text_fmt(bat_row_lbl, "%s%%, %s", lvl, !strcmp(mode, "directdc") ? "running on USB power" : "on USB power");
+    else if (atof(hl) > 0) { char h[24]; hours_text(h, sizeof h, atof(hl)); lv_label_set_text_fmt(bat_row_lbl, "%s%%, about %s left%s%s", lvl, h, src[0] && strcmp(src, "-") && strcmp(src, "idle") ? " on " : "", src[0] && strcmp(src, "-") && strcmp(src, "idle") ? src : ""); }
+    else lv_label_set_text_fmt(bat_row_lbl, "%s%%, measuring use", lvl);
+}
+static void sub_forget(void) { bat_big = bat_left = bat_detail = bat_tbl = bat_note = NULL; dc_sw = dc_type = dc_str = NULL; for (int i = 0; i < 5; i++) vin_rows[i] = NULL; }
+static void bat_open_cb(lv_event_t *e) {
+    (void)e; lv_obj_t *s = sub_open("Battery");
+    lv_obj_t *bc0 = card(s, LV_SIZE_CONTENT);
     bat_big = label(bc0, &FM48, T.fg, "-"); lv_obj_align(bat_big, LV_ALIGN_TOP_LEFT, 0, 0);
     bat_left = label(bc0, &FM24, T.accent, ""); lv_obj_set_width(bat_left, 440); lv_label_set_long_mode(bat_left, LV_LABEL_LONG_WRAP); lv_obj_align(bat_left, LV_ALIGN_TOP_LEFT, 170, 10);
     bat_detail = label(bc0, &FM20, T.dim, ""); lv_obj_set_width(bat_detail, 616); lv_obj_align(bat_detail, LV_ALIGN_TOP_LEFT, 0, 90);
-    bat_tbl = lv_table_create(p); lv_obj_set_width(bat_tbl, 660); lv_table_set_column_count(bat_tbl, 3);
+    section(s, "By source");
+    bat_tbl = lv_table_create(s); lv_obj_set_width(bat_tbl, 660); lv_table_set_column_count(bat_tbl, 3);
     lv_table_set_column_width(bat_tbl, 0, 380); lv_table_set_column_width(bat_tbl, 1, 100); lv_table_set_column_width(bat_tbl, 2, 178);
     lv_obj_set_style_bg_color(bat_tbl, T.panel, 0); lv_obj_set_style_bg_color(bat_tbl, T.panel, LV_PART_ITEMS); lv_obj_set_style_bg_opa(bat_tbl, LV_OPA_COVER, LV_PART_ITEMS);
     lv_obj_set_style_text_color(bat_tbl, T.fg, LV_PART_ITEMS); lv_obj_set_style_text_font(bat_tbl, &FM20, LV_PART_ITEMS);
     lv_obj_set_style_border_color(bat_tbl, T.line, LV_PART_ITEMS); lv_obj_set_style_border_width(bat_tbl, 1, LV_PART_ITEMS); lv_obj_set_style_border_side(bat_tbl, LV_BORDER_SIDE_BOTTOM, LV_PART_ITEMS);
     lv_obj_set_style_pad_ver(bat_tbl, 12, LV_PART_ITEMS); lv_obj_set_style_pad_hor(bat_tbl, 12, LV_PART_ITEMS); lv_obj_set_style_radius(bat_tbl, 14, 0); lv_obj_set_style_border_width(bat_tbl, 0, 0);
     lv_obj_remove_flag(bat_tbl, LV_OBJ_FLAG_CLICKABLE);
-    bat_note = label(p, &FM20, T.dim, "Averages per source and format, learned while on battery. Full charge = how long a full battery lasts doing only that. The gauge has no current sensor, so drain is worked out from its 0.1% steps.");
-    lv_obj_set_width(bat_note, 640); lv_label_set_long_mode(bat_note, LV_LABEL_LONG_WRAP);
-    button(p, "Clear battery averages", 660, 76, bat_reset_cb, NULL, 0);
-    section(p, "Quiet mode");
-    lv_obj_t *qr = row_with_switch(p, "Quiet mode", quiet_on, quiet_cb); quiet_sw = lv_obj_get_child(qr, 1);
-    quiet_lbl = label(p, &FM20, T.dim, "Audio gets its own CPU core at top priority. The CPU runs at one fixed clock (no speed changes), background work is kept off the audio core, and the screen and its helpers stop all activity when off. Takes effect at once.");
-    lv_obj_set_width(quiet_lbl, 640); lv_label_set_long_mode(quiet_lbl, LV_LABEL_LONG_WRAP);
-    section(p, "Sound");
-    lv_obj_t *lc = card(p, 140); set_limit_lbl = label(lc, &FM24, T.fg, ""); lv_obj_align(set_limit_lbl, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_label_set_text_fmt(set_limit_lbl, "Volume limit: %d of 120 (apps at 100%% reach this)", vol_limit());
-    lv_obj_t *sl = lv_slider_create(lc); limit_slider = sl; lv_obj_set_width(sl, 600); lv_slider_set_range(sl, 20, 120); lv_slider_set_value(sl, vol_limit(), LV_ANIM_OFF);
-    lv_obj_align(sl, LV_ALIGN_BOTTOM_MID, 0, -10); lv_obj_set_style_bg_color(sl, T.accent, LV_PART_INDICATOR); lv_obj_set_style_bg_color(sl, T.accent, LV_PART_KNOB);
-    lv_obj_add_event_cb(sl, limit_cb, LV_EVENT_RELEASED, NULL);
-    row_with_switch(p, "High gain", ctl_get("headphone smaster btl gain mode", 1) == 1, gain_cb);
+    bat_note = note(s, "Averages per source and format, learned while on battery. Full charge = how long a full battery lasts doing only that. The gauge has no current sensor, so drain is worked out from its 0.1% steps.");
+    button(s, "Clear battery averages", 660, 84, bat_reset_cb, NULL, 0);
+    bat_update();
+}
+static lv_obj_t *set_info;
+static void build_settings(lv_obj_t *p) {
+    col_page(p);
+    section(p, "Wi-Fi");
+    lv_obj_t *r = row2(p, "", "", &set_wifi_sub); set_wifi_lbl = lv_obj_get_child(lv_obj_get_child(r, 0), 0);
+    lv_obj_t *wb = button(r, "Change", 160, 70, wifi_open_cb, NULL, 0); (void)wb;
+    section(p, "Power");
+    lv_obj_t *pc = card(p, LV_SIZE_CONTENT); lv_obj_set_flex_flow(pc, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(pc, 12, 0);
+    label(pc, &FM28, T.fg, "Power mode");
+    pw_desc = label(pc, &FM20, T.dim, PW_DESC[cur_power]); lv_obj_set_width(pw_desc, 616); lv_label_set_long_mode(pw_desc, LV_LABEL_LONG_WRAP);
+    static const char *pn[3] = {"Battery", "Care", "Direct DC"}; pw_seg = seg_make(pc, 616, pn, 3, cur_power, power_cb);
+    r = row2(p, "Battery", "", &bat_row_lbl); val_btn(r, "Details", bat_open_cb, NULL); bat_row_update();
     section(p, "Display");
-    lv_obj_t *bc = card(p, 140); lv_obj_t *bt = label(bc, &FM24, T.fg, "Brightness"); lv_obj_align(bt, LV_ALIGN_TOP_LEFT, 0, 0);
-    lv_obj_t *bs = lv_slider_create(bc); lv_obj_set_width(bs, 600); lv_slider_set_range(bs, 1, 120); lv_slider_set_value(bs, bright, LV_ANIM_OFF);
-    lv_obj_align(bs, LV_ALIGN_BOTTOM_MID, 0, -10); lv_obj_set_style_bg_color(bs, T.accent, LV_PART_INDICATOR); lv_obj_set_style_bg_color(bs, T.accent, LV_PART_KNOB);
-    lv_obj_add_event_cb(bs, bl_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_t *dc = card(p, 100); lv_obj_t *dl = label(dc, &FM28, T.fg, "Screen off after"); lv_obj_align(dl, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *dd = lv_dropdown_create(dc); lv_dropdown_set_options(dd, "30 s\n1 min\n5 min\nNever"); lv_obj_set_width(dd, 200); lv_obj_align(dd, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_dropdown_set_selected(dd, sleep_after == 30 ? 0 : sleep_after == 300 ? 2 : sleep_after == 0 ? 3 : 1); lv_obj_add_event_cb(dd, sleep_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_t *tc = card(p, 100); lv_obj_t *tl = label(tc, &FM28, T.fg, "Theme"); lv_obj_align(tl, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *td = lv_dropdown_create(tc); lv_dropdown_set_options(td, "Dark gold\nMidnight"); lv_obj_set_width(td, 260); lv_obj_align(td, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_dropdown_set_selected(td, theme_id); lv_obj_add_event_cb(td, theme_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_t *zc = card(p, 100); lv_obj_t *zl = label(zc, &FM28, T.fg, "Time zone"); lv_obj_align(zl, LV_ALIGN_LEFT_MID, 0, 0);
-    lv_obj_t *zd = lv_dropdown_create(zc); lv_dropdown_set_options(zd, TZ_LABELS); lv_obj_set_width(zd, 400); lv_obj_align(zd, LV_ALIGN_RIGHT_MID, 0, 0);
-    lv_dropdown_set_selected(zd, tz_current()); lv_obj_add_event_cb(zd, tz_cb, LV_EVENT_VALUE_CHANGED, NULL);
-    lv_obj_t *hint = label(p, &FM20, T.dim, "Power button or a double-tap on the album cover turns the screen off. When off, the display, its video output and the touch controller all stop.");
-    lv_obj_set_width(hint, 640); lv_label_set_long_mode(hint, LV_LABEL_LONG_WRAP);
-    section(p, "Web control");
-    lv_obj_t *wr = row_with_switch(p, "Web control", web_on(), web_cb); web_sw = lv_obj_get_child(wr, 1);
-    web_lbl = label(p, &FM20, T.dim, ""); lv_obj_set_width(web_lbl, 640); lv_label_set_long_mode(web_lbl, LV_LABEL_LONG_WRAP); web_label_update();
+    lv_obj_t *bc = card(p, LV_SIZE_CONTENT); lv_obj_set_flex_flow(bc, LV_FLEX_FLOW_COLUMN); lv_obj_set_style_pad_row(bc, 22, 0);
+    label(bc, &FM28, T.fg, "Brightness");
+    lv_obj_t *bs = slider_make(bc, 600, 1, 120, bright); lv_obj_add_event_cb(bs, bl_cb, LV_EVENT_VALUE_CHANGED, NULL); clear_box(bc, 10, 4);
+    r = row2(p, "Screen off after", NULL, NULL); dd_make(r, "30 s\n1 min\n5 min\nNever", 200, sleep_after == 30 ? 0 : sleep_after == 300 ? 2 : sleep_after == 0 ? 3 : 1, sleep_cb);
+    r = row2(p, "Theme", NULL, NULL); dd_make(r, "Dark gold\nMidnight", 240, theme_id, theme_cb);
+    r = row2(p, "Time zone", NULL, NULL); dd_make(r, TZ_LABELS, 340, tz_current(), tz_cb);
+    note(p, "The power button or a double-tap on the album art turns the screen off.");
+    section(p, "Remote");
+    r = row2(p, "Web control", "", &web_lbl); web_sw = sw_make(r, web_on(), web_cb, NULL); web_label_update();
     section(p, "System");
-    set_info = label(p, &FM20, T.dim, ""); lv_obj_set_width(set_info, 640);
     button(p, "Switch to Android", 660, 84, ask_cb, "android", 0); button(p, "Restart", 660, 84, ask_cb, "reboot", 0); button(p, "Power off", 660, 84, ask_cb, "off", 0);
+    set_info = label(p, &FM20, T.dim, ""); lv_obj_set_width(set_info, 640); lv_obj_set_style_text_align(set_info, LV_TEXT_ALIGN_CENTER, 0);
 }
 
 static void build_all(void) {
     lv_display_set_theme(disp, lv_theme_default_init(disp, T.accent, T.line, true, &FM24));
-    lv_obj_t *scr = lv_screen_active(); lv_obj_clean(scr); lv_obj_clean(lv_layer_top()); sheet_obj = NULL; pw_dialog = NULL; pl_vol_bar = NULL; bat_big = NULL; dsp_sw = NULL; aq_dialog = NULL; web_sw = NULL; web_lbl = NULL; limit_slider = NULL;
+    lv_obj_t *scr = lv_screen_active(); lv_obj_clean(scr); lv_obj_clean(lv_layer_top());
+    sheet_obj = NULL; pw_dialog = NULL; sub_scr = NULL; sp_obj = sp_body = NULL; key_dlg = key_ta = NULL; sub_forget();
+    web_sw = web_lbl = NULL; limit_slider = NULL; set_limit_lbl = NULL;
     last_cover_seq = -1; last_services_seq = -1;
     lv_obj_set_style_bg_color(scr, T.bg, 0); lv_obj_set_style_text_color(scr, T.fg, 0);
     scr_root = clear_box(scr, W, H); lv_obj_set_style_radius(scr_root, 0, 0);
     /* status bar */
     lv_obj_t *sb = box(scr_root, W, SB_H, T.bg, 0); lv_obj_set_style_radius(sb, 0, 0); lv_obj_set_style_pad_hor(sb, 22, 0);
-    lv_obj_set_style_border_side(sb, LV_BORDER_SIDE_BOTTOM, 0); lv_obj_set_style_border_width(sb, 1, 0);
-    sb_time = label(sb, &FM24, T.fg, ""); lv_obj_align(sb_time, LV_ALIGN_LEFT_MID, 0, 0);
-    sb_right = label(sb, &FM24, T.fg, ""); lv_obj_align(sb_right, LV_ALIGN_RIGHT_MID, 0, 0);
+    sb_time = label(sb, &FM24, T.dim, ""); lv_obj_align(sb_time, LV_ALIGN_LEFT_MID, 0, 0);
+    sb_right = label(sb, &FM24, T.dim, ""); lv_obj_align(sb_right, LV_ALIGN_RIGHT_MID, 0, 0);
     /* pages */
     for (int i = 0; i < 4; i++) pages[i] = page();
     build_player(pages[0]); build_sound(pages[1]); build_sources(pages[2]); build_settings(pages[3]);
@@ -986,11 +1180,11 @@ static void build_all(void) {
     lv_obj_t *tb = box(scr_root, W, TAB_H, T.bg, 0); lv_obj_align(tb, LV_ALIGN_BOTTOM_MID, 0, 0); lv_obj_set_style_radius(tb, 0, 0);
     lv_obj_set_style_border_side(tb, LV_BORDER_SIDE_TOP, 0); lv_obj_set_style_border_width(tb, 1, 0);
     lv_obj_set_flex_flow(tb, LV_FLEX_FLOW_ROW); lv_obj_set_flex_align(tb, LV_FLEX_ALIGN_SPACE_EVENLY, LV_FLEX_ALIGN_CENTER, LV_FLEX_ALIGN_CENTER);
-    static const char *ic[4] = {LV_SYMBOL_AUDIO, LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_WIFI, LV_SYMBOL_SETTINGS}, *tx[4] = {"player", "sound", "sources", "settings"};
+    static const char *ic[4] = {LV_SYMBOL_AUDIO, LV_SYMBOL_VOLUME_MAX, LV_SYMBOL_WIFI, LV_SYMBOL_SETTINGS}, *tx[4] = {"Now playing", "Sound", "Sources", "Settings"};
     for (int i = 0; i < 4; i++) {
-        tabs[i] = clear_box(tb, 170, TAB_H); lv_obj_add_flag(tabs[i], LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(tabs[i], tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
-        lv_obj_t *a = label(tabs[i], &FM36, T.dim, ic[i]); lv_obj_align(a, LV_ALIGN_TOP_MID, 0, 16);
-        lv_obj_t *b = label(tabs[i], &FM20, T.dim, tx[i]); lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -14);
+        tabs[i] = clear_box(tb, 176, TAB_H); lv_obj_add_flag(tabs[i], LV_OBJ_FLAG_CLICKABLE); lv_obj_add_event_cb(tabs[i], tab_cb, LV_EVENT_CLICKED, (void *)(intptr_t)i);
+        lv_obj_t *a = label(tabs[i], &FM28, T.dim, ic[i]); lv_obj_align(a, LV_ALIGN_TOP_MID, 0, 22);
+        lv_obj_t *b = label(tabs[i], &FM20, T.dim, tx[i]); lv_obj_align(b, LV_ALIGN_BOTTOM_MID, 0, -16);
     }
     overlay = box(lv_layer_top(), 420, 140, T.panel, 2); lv_obj_center(overlay); lv_obj_set_style_border_color(overlay, T.accent, 0); lv_obj_set_style_radius(overlay, 24, 0);
     lbl_overlay = label(overlay, &FM36, T.fg, ""); lv_obj_center(lbl_overlay); lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
@@ -1010,6 +1204,11 @@ static void poll_cmds(void) {
             if (!strcmp(c, "toggle")) transport(KEY_PLAYPAUSE); else if (!strcmp(c, "next")) transport(KEY_NEXTSONG); else if (!strcmp(c, "prev")) transport(KEY_PREVIOUSSONG);
             else if (!strncmp(c, "vol ", 4)) { int v = atoi(c + 4); if (v >= 0 && v <= 120) set_volume(v); }
             else if (!strncmp(c, "limit ", 6)) { int v = atoi(c + 6); if (v >= 20 && v <= 120) apply_limit(v); }
+            else if (!strcmp(c, "wake")) { screen_set(1); lv_display_trigger_activity(NULL); }
+            else if (!strncmp(c, "tab ", 4)) { int v = atoi(c + 4); if (v >= 0 && v < 4) { sub_close(); sp_close(); select_tab(v); } }
+            else if (!strcmp(c, "path")) sp_open_cb(NULL);
+            else if (!strcmp(c, "battery")) bat_open_cb(NULL); else if (!strcmp(c, "dcpl")) dcpl_open_cb(NULL); else if (!strcmp(c, "vinyl")) vinyl_open_cb(NULL);
+            else if (!strncmp(c, "scroll ", 7)) { int v = atoi(c + 7); if (cur_tab >= 0 && cur_tab < 4) lv_obj_scroll_to_y(pages[cur_tab], v, LV_ANIM_OFF); }
             have -= (int)(nl + 1 - buf); memmove(buf, nl + 1, have + 1);
         }
         if (have >= (int)sizeof buf - 1) have = 0;   /* overlong line: drop */
@@ -1045,7 +1244,8 @@ static void setup_tick(uint32_t now) {
 static void ui_tick(lv_timer_t *tm) {
     (void)tm; poll_keys(); poll_cmds();
     uint32_t now = now_ms();
-    if (!screen_off && sleep_after > 0 && lv_display_get_inactive_time(NULL) > (uint32_t)sleep_after * 1000 && !pw_dialog) screen_set(0);
+    int off_after = pure_on ? 10 : sleep_after;   /* Pure Play: screen off after 10 s */
+    if (!screen_off && off_after > 0 && lv_display_get_inactive_time(NULL) > (uint32_t)off_after * 1000 && !pw_dialog && !key_dlg) screen_set(0);
     if (screen_off) return;
     setup_tick(now);
     if (!lv_obj_has_flag(overlay, LV_OBJ_FLAG_HIDDEN) && now > overlay_until) lv_obj_add_flag(overlay, LV_OBJ_FLAG_HIDDEN);
@@ -1057,23 +1257,20 @@ static void ui_tick(lv_timer_t *tm) {
         else if (r.tag == JOB_CONNECT) { lv_label_set_text(wifi_msg, strstr(r.out, "connected") ? "Connected." : "Could not connect. Check the password."); job_post(JOB_SAVED, CTL " wifi saved"); }
         else if (r.tag == JOB_FORGET) job_post(JOB_SAVED, CTL " wifi saved");
         else if (r.tag == JOB_DSP) dsp_apply_state(r.out);
-        else if (r.tag == JOB_DSPSET) { if (strstr(r.out, "not found") || strstr(r.out, "failed")) lv_label_set_text(dsp_state, "AutoEQ: headphone not found"); job_post(JOB_DSP, CTL " dsp get"); }
+        else if (r.tag == JOB_DSPSET || r.tag == JOB_PURE) job_post(JOB_DSP, CTL " dsp get");
     }
     static uint32_t slow; if (now - slow < 400) return; slow = now;
     state_t t; pthread_mutex_lock(&SM); t = S; pthread_mutex_unlock(&SM);
+    read_dsp_run();
     time_t tt = time(NULL); struct tm lt; localtime_r(&tt, &lt); char clk[16]; strftime(clk, sizeof clk, "%H:%M", &lt); lv_label_set_text(sb_time, clk);
     char ps[64], pl[200]; lv_color_t pc; power_text(&t, ps, sizeof ps, pl, sizeof pl, &pc);
-    lv_label_set_text_fmt(sb_right, "%s%s   " LV_SYMBOL_VOLUME_MID " %d   %s", t.jack[0] && strcmp(t.jack, "none") ? t.jack : "", t.jack[0] && strcmp(t.jack, "none") ? " mm" : "", vol, ps);
-    lv_label_set_text(set_power_lbl, pl); lv_obj_set_style_text_color(set_power_lbl, pc, 0);
-    char f[96], chip[32], detail[300]; int good; fmt_text(f, sizeof f, &t); path_status(&t, chip, sizeof chip, detail, sizeof detail, &good);
-    lv_label_set_text(pl_fmt, f); lv_label_set_text(pl_chip, chip);
-    lv_obj_set_style_text_color(pl_chip, good ? T.good : T.dim, 0); lv_obj_set_style_border_color(pl_chip, good ? T.good : T.dim, 0);
-    lv_label_set_text(snd_status, chip); lv_obj_set_style_text_color(snd_status, good ? T.good : T.warn, 0); lv_label_set_text(snd_detail, detail);
+    lv_label_set_text_fmt(sb_right, "%s%s   %s", t.jack[0] && strcmp(t.jack, "none") ? t.jack : "", t.jack[0] && strcmp(t.jack, "none") ? " mm" : "", ps);
+    pill_update(&t);
+    { int p = access("/run/zm2/pure", F_OK) == 0; if (p != pure_on) { pure_on = p; pure_style(); sound_pure_update(); job_post(JOB_DSP, CTL " dsp get"); last_services_seq = -1; } }
     const char *title = t.title[0] ? t.title : (t.source[0] ? t.source : "Nothing playing");
     if (strcmp(lv_label_get_text(pl_title), title)) { lv_label_set_text(pl_title, title); lv_label_set_text(mini_title, title); }
     if (strcmp(lv_label_get_text(pl_artist), t.artist)) lv_label_set_text(pl_artist, t.artist);
-    if (strcmp(lv_label_get_text(pl_album), t.album)) lv_label_set_text(pl_album, t.album);
-    lv_label_set_text(mini_sub, t.artist[0] ? t.artist : f);
+    { char f[48] = ""; if (t.open) source_fmt(&t, f, sizeof f); lv_label_set_text(mini_sub, t.artist[0] ? t.artist : f); }
     lv_label_set_text(lv_obj_get_child(pl_play, 0), t.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY); lv_label_set_text(lv_obj_get_child(mini_btn, 0), t.playing ? LV_SYMBOL_PAUSE : LV_SYMBOL_PLAY);
     if (t.cover_seq != last_cover_seq) {
         last_cover_seq = t.cover_seq; struct stat st; lv_color_t avg = T.bg;
@@ -1087,23 +1284,27 @@ static void ui_tick(lv_timer_t *tm) {
         for (int i = 0; i < 6; i++) {
             int en = !strcmp(t.services[i][1], "enabled"), act = !strcmp(t.services[i][2], "active");
             if (en) lv_obj_add_state(src_sw[i], LV_STATE_CHECKED); else lv_obj_remove_state(src_sw[i], LV_STATE_CHECKED);
-            const char *st = !act ? "Off" : (t.source[0] && !strcasecmp(t.source, i == 0 ? "Roon" : i == 1 ? "Spotify" : i == 2 ? "AirPlay" : i == 3 ? "UPnP" : i == 4 ? "HQPlayer" : "PGGB")) ? "Playing" : "Ready";
-            lv_label_set_text(src_state[i], st); lv_obj_set_style_text_color(src_state[i], !strcmp(st, "Playing") ? T.good : T.dim, 0);
+            int playing = act && t.open && t.source[0] && !strcasecmp(t.source, i == 0 ? "Roon" : i == 1 ? "Spotify" : i == 2 ? "AirPlay" : i == 3 ? "UPnP" : i == 4 ? "HQPlayer" : "PGGB");
+            const char *st = !act ? (en ? (pure_on ? "Paused by Pure Play" : "Starting") : "Off") : playing ? "Playing now" : "Ready";
+            lv_label_set_text(src_state[i], st); lv_obj_set_style_text_color(src_state[i], playing ? T.good : T.dim, 0);
         }
     }
     static uint32_t vslow; if (now - vslow > 1000) { vslow = now; int v = ctl_get("master volume", 0); if (v >= 0 && v != vol) { vol = v; show_vol(); } }
-    static uint32_t dslow; if (cur_tab == 1 && now - dslow > 4000) { dslow = now; job_post(JOB_DSP, CTL " dsp get"); dsp_stats_update(); }
-    static uint32_t bslow; if (cur_tab == 3 && now - bslow > 3000) { bslow = now; bat_update(); web_label_update();
+    static uint32_t spslow; if (sp_obj && now - spslow > 1500) { spslow = now; sp_fill(); }
+    static uint32_t dslow; if (cur_tab == 1 && now - dslow > 4000) { dslow = now; job_post(JOB_DSP, CTL " dsp get");
+        if (hg_sw && !lv_obj_has_state(hg_sw, LV_STATE_PRESSED)) sw_set(hg_sw, ctl_get("headphone smaster btl gain mode", 1) == 1); }
+    static uint32_t bslow; if (cur_tab == 3 && now - bslow > 3000) { bslow = now; bat_update(); bat_row_update(); web_label_update();
         if (web_sw) { if (web_on()) lv_obj_add_state(web_sw, LV_STATE_CHECKED); else lv_obj_remove_state(web_sw, LV_STATE_CHECKED); } }
-    lv_label_set_text_fmt(set_wifi_lbl, "%s %s", LV_SYMBOL_WIFI, t.ssid[0] ? t.ssid : "Not connected");
-    lv_label_set_text_fmt(set_info, "Address %s  |  zm2-ui " VERSION, t.ip[0] ? t.ip : "-");
+    lv_label_set_text(set_wifi_lbl, t.ssid[0] ? t.ssid : "Not connected");
+    if (t.ssid[0]) lv_label_set_text_fmt(set_wifi_sub, "Connected, %s", t.ip[0] ? t.ip : "no address yet"); else lv_label_set_text(set_wifi_sub, "Tap Change to pick a network");
+    lv_label_set_text(set_info, "zm2-linux 1.0, player app " VERSION);
 }
 
 static uint32_t tick_cb(void) { return now_ms(); }
 int main(void) {
     bright = load_setting_int("brightness", 5); if (bright < 1) bright = 5;
     sleep_after = load_setting_int("screen_off", 60);
-    { char q[8] = "on"; read_file("/etc/zm2/quiet", q, sizeof q); quiet_on = strncmp(q, "off", 3) != 0; } set_theme(load_setting_int("theme", 0));
+    set_theme(load_setting_int("theme", 0)); pure_on = access("/run/zm2/pure", F_OK) == 0;
     char pm[32] = ""; read_file("/etc/zm2/power_mode", pm, sizeof pm); cur_power = !strncmp(pm, "care", 4) ? 1 : !strncmp(pm, "directdc", 8) ? 2 : 0;
     glob_t g; if (!glob("/sys/module/*/parameters/zm2_volume_limit", 0, NULL, &g) && g.gl_pathc) snprintf(limit_path, sizeof limit_path, "%s", g.gl_pathv[0]); globfree(&g);
     snd_ctl_open(&ctl, "hw:0", 0);

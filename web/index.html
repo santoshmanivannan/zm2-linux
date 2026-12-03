@@ -52,7 +52,7 @@ button,select,input{font:inherit;color:inherit}
 .group>h2{font-size:13px;font-weight:600;color:var(--muted);margin:0 0 7px 2px}
 .list{background:var(--surface);border-radius:var(--r-lg);box-shadow:var(--shadow);overflow:hidden}
 .item{display:flex;align-items:center;gap:16px;padding:11px 16px;min-height:50px}
-.item+.item,.list>div+.item,#hints .item:first-child,#routes .item+.item{border-top:1px solid var(--line)}
+.item+.item,.list>div+.item{border-top:1px solid var(--line)}
 .item .txt{flex:1;min-width:0}
 .item .txt small{display:block;color:var(--muted);font-size:13px;margin-top:1px}
 .note{color:var(--muted);font-size:13px;margin:8px 4px 0;max-width:62ch}
@@ -98,6 +98,8 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
 .stage span{display:block;font-size:13px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .stage.proc b{color:var(--accent)}
 .stage.pure b{color:var(--good)}
+#sony.off .list{opacity:.5}
+.purerow{background:var(--surface);border-radius:var(--r-lg);box-shadow:var(--shadow);margin-bottom:18px}
 .chain.idle .stage b{color:var(--faint)}
 .health{display:flex;gap:28px;flex-wrap:wrap;margin:12px 4px 0;color:var(--muted);font-size:13px}
 .health b{color:var(--ink);font-weight:600}
@@ -218,6 +220,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
         <div class="volbox"><svg><use href="#i-vol"/></svg><input type="range" class="vol" min="0" max="120" aria-label="Volume"><output class="volout"></output></div>
       </div>
       <div class="group">
+        <div class="item purerow"><div class="txt">Pure Play<small id="purenote">Sony effects off, bit-perfect, other sources paused, quiet CPU</small></div><label class="sw"><input type="checkbox" id="pure" onchange="act('pure',this.checked?'on':'off',this)" aria-label="Pure Play"><i></i></label></div>
         <h2>Signal path</h2>
         <div class="chain idle" id="chain"></div>
         <div class="health" id="health"></div>
@@ -236,22 +239,16 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
 
     <section class="page hide" id="p-snd">
       <h1>Sound</h1>
-      <div class="group"><h2>DSEE Ultimate</h2><div class="list">
-        <div class="item"><div class="txt">DSEE Ultimate<small>Rebuilds detail in 44.1 and 48 kHz streams</small></div><label class="sw"><input type="checkbox" id="dsee" onchange="dsp('dsee',this.checked?1:0,this)"><i></i></label></div>
-        <div id="hints"></div>
-        <div class="item"><div class="txt">Output rate</div><select id="dsee_mult" onchange="dsp('dsee_mult',this.value)"><option value="2">2x (88.2 / 96 kHz)</option><option value="4">4x (176.4 / 192 kHz)</option></select></div>
-        <div class="item"><div class="txt">Dynamic range stage<small>Sony's second DSEE pass</small></div><label class="sw"><input type="checkbox" id="dsee_drx" onchange="dsp('dsee_drx',this.checked?1:0,this)"><i></i></label></div>
-      </div><p class="note">Lossless barely changes what you can hear. Lossy and Fun rebuild more treble but change the sound more. Fun also processes hi-res, replacing its real treble.</p></div>
-      <div class="group"><h2>Route through the DSP engine</h2><div class="list" id="routes"></div>
-        <p class="note">Off sends the stream bit-perfect to the S-Master. Roon, HQPlayer and PGGB always go bit-perfect.</p></div>
-      <div class="group"><h2>DSP</h2><div class="list">
-        <div class="item"><div class="txt">Output</div><select id="output" onchange="dsp('output',this.value)"><option value="dev0">Direct</option><option value="dev3">DSD Remaster</option></select></div>
-        <div class="item"><div class="txt">Upsampling</div><select id="upsample" onchange="dsp('upsample',this.value)"><option value="1">Off</option><option value="2">2x</option><option value="4">4x</option><option value="8">8x</option></select></div>
-        <div class="item"><div class="txt">EQ preset</div><select id="eq" onchange="act('eq',this.value)"></select></div>
-        <div class="item"><input class="field" id="aq" placeholder="Find AutoEQ for a headphone, e.g. Sony IER-Z1R"><button class="btn" onclick="autoeq()">Find</button></div>
-        <div class="item"><div class="txt">Crossfeed</div><select id="crossfeed" onchange="dsp('crossfeed',this.value)"><option value="0">Off</option><option value="1">Light</option><option value="2">Medium</option><option value="3">Strong</option></select></div>
-        <div class="item"><div class="txt">Tube</div><select id="tube" onchange="dsp('tube',this.value)"><option value="off">Off</option><option value="warm">Warm</option><option value="triode">Triode</option><option value="pentode">Pentode</option></select></div>
+      <div class="group"><h2>Output</h2><div class="list">
+        <div class="item"><div class="txt">High gain<small>More drive for hard-to-drive headphones</small></div><label class="sw"><input type="checkbox" id="gain" onchange="act('gain',this.checked?'on':'off',this)"><i></i></label></div>
       </div></div>
+      <div class="group" id="sony"><h2>Sony sound settings</h2><div class="list">
+        <div class="item"><div class="txt">DSEE Ultimate<small>Restores detail lost in compressed and CD-quality music</small></div><label class="sw"><input type="checkbox" id="dsee" onchange="dsp('dsee',this.checked?1:0,this)"><i></i></label></div>
+        <div class="item"><div class="txt">DC Phase Linearizer<small>Low-end feel of an analogue amplifier</small></div><select id="dcpl" onchange="dsp('dcpl',this.value)"><option value="off">Off</option><option value="a_low">Type A, Low</option><option value="a_std">Type A, Standard</option><option value="a_high">Type A, High</option><option value="b_low">Type B, Low</option><option value="b_std">Type B, Standard</option><option value="b_high">Type B, High</option></select></div>
+        <div class="item"><div class="txt">Dynamic Normalizer<small>Evens out loudness between tracks</small></div><label class="sw"><input type="checkbox" id="dynnorm" onchange="dsp('dynnorm',this.checked?1:0,this)"><i></i></label></div>
+        <div class="item"><div class="txt">Vinyl Processor<small>Sound of a record player</small></div><select id="vinyl" onchange="dsp('vinyl',this.value)"><option value="off">Off</option><option value="standard">Standard</option><option value="arm">Arm resonance</option><option value="turntable">Turntable resonance</option><option value="surface">Surface noise</option></select></div>
+        <div class="item"><div class="txt">DSD Remastering<small>Converts music to DSD 11.2 MHz before the amplifier</small></div><label class="sw"><input type="checkbox" id="dsd" onchange="dsp('output',this.checked?'dev3':'dev0',this)"><i></i></label></div>
+      </div><p class="note" id="sonynote"></p></div>
       <div class="group"><h2>Volume limit</h2><div class="list"><div class="item"><input type="range" id="limit" min="20" max="120" aria-label="Volume limit"><output id="limitv" style="min-width:40px;text-align:right;color:var(--muted)"></output></div></div>
         <p class="note">Apps at full volume reach this level. The player's maximum is 120.</p></div>
     </section>
@@ -262,7 +259,6 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
         <div class="item"><div class="txt">Power mode<small id="pm-note"></small></div><div class="seg" id="power"><button data-v="battery">Battery</button><button data-v="care">Care</button><button data-v="directdc">Direct DC</button></div></div>
         <div class="item"><div class="txt">Battery<small id="bat"></small></div><b id="batpct"></b></div>
         <div class="item"><div class="txt">Charge light</div><div class="seg" id="led"><button data-v="auto">Auto</button><button data-v="off">Off</button></div></div>
-        <div class="item"><div class="txt">Quiet mode<small>Gives audio its own CPU core and pauses background work</small></div><label class="sw"><input type="checkbox" id="quiet" onchange="act('quiet',this.checked?'on':'off',this)"><i></i></label></div>
       </div></div>
       <div class="group"><h2>Appearance</h2><div class="list">
         <div class="item"><div class="txt">Color scheme<small>For this browser only</small></div><div class="seg" id="theme"><button data-v="system">System</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
@@ -291,7 +287,6 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
 const $=id=>document.getElementById(id), $$=s=>document.querySelectorAll(s);
 let coverSeq=-2, hold={vol:0,limit:0}, timer=null;
 const NAMES={roon:'Roon Bridge',spotify:'Spotify',airplay:'AirPlay',upnp:'UPnP / DLNA',hqplayer:'HQPlayer NAA',pggb:'PGGB Audio Link'};
-const HINTS=[['lossless','Lossless'],['lossy','Lossy'],['aac','AAC 256'],['mp3','MP3'],['fun','Fun']], HINTNAME=Object.fromEntries(HINTS);
 const PM={battery:'Normal charging',care:'Sony’s gentler charge limit, for battery life',directdc:'With USB connected, USB runs the player and the battery waits as backup'};
 const SRCKEY={Spotify:'spotify',AirPlay:'airplay',UPnP:'upnp'};
 const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
@@ -337,9 +332,9 @@ function chain(s){
   const k=x=>x?(x/1000)+' kHz':'';
   let proc=['Processing','Waiting',''],pk='';
   if(!idle){
-    if(n.chip.startsWith('DSEE')){pk='proc';proc[1]='DSEE Ultimate';proc[2]=[key?HINTNAME[p.hints[key]]:'',outRate?k(outRate)+' out':''].filter(Boolean).join(', ')}
-    else if(n.chip.startsWith('DSP')){pk='proc';proc[1]='DSP engine';proc[2]=outRate?k(outRate)+' out':''}
-    else if(n.chip==='DSD REMASTER'){pk='proc';proc[1]='DSD Remaster';proc[2]='Sony DEV3'}
+    if(n.chip.startsWith('DSEE')){pk='proc';proc[1]='DSEE Ultimate';proc[2]=outRate?k(outRate)+' out':''}
+    else if(n.chip.startsWith('DSP')){pk='pure';proc[1]='Bit-perfect';proc[2]=p.pure?'Pure Play':'Nothing changes the signal'}
+    else if(n.chip==='DSD REMASTER'){pk='proc';proc[1]='DSD Remastering';proc[2]='DSD 11.2 MHz'}
     else{pk='pure';proc[1]=n.chip==='DIRECT'?'Direct':'Bit-perfect';proc[2]='Nothing changes the signal'}}
   const jack=dv.jack&&dv.jack!=='none'?dv.jack:'';
   const st=[['Source',idle?'No source':n.source,idle?'':(pk==='proc'&&inRate?k(inRate):n.format)],proc,
@@ -363,19 +358,15 @@ function render(s){
   chain(s);
   $('sidemeta').innerHTML=(dv.ssid?`<div><span class="dot"></span>${esc(dv.ssid)}</div>`:'')+`<div>Battery ${dv.battery}%${dv.online?', USB power':''}</div>`;
   seg('power',dv.power,v=>act('power',v)); $('pm-note').textContent=PM[dv.power]||'';
-  seg('led',dv.led,v=>act('led',v)); setChk('quiet',dv.quiet==='on');
+  seg('led',dv.led,v=>act('led',v)); setChk('gain',dv.gain);
   $('batpct').textContent=dv.battery+'%'; $('bat').textContent=(dv.batst||'').replace(/^./,c=>c.toUpperCase())+(dv.online?', USB power connected':'');
   $('wifi').innerHTML=dv.ssid?`${esc(dv.ssid)}<small>${esc(dv.ip)}</small>`:'Not connected';
   $('svcs').innerHTML=s.services.map(x=>{const live=on&&n.source.toLowerCase().startsWith(x.name.slice(0,4));
     return `<div class="item"><div class="txt">${NAMES[x.name]}<small>${x.enabled?(live?'Playing now':x.active?'Ready':'Starting'):'Off'}</small></div><label class="sw"><input type="checkbox" ${x.enabled?'checked':''} onchange="act('service',{name:'${x.name}',on:this.checked},this)" aria-label="${NAMES[x.name]}"><i></i></label></div>`}).join('');
   $('skey').textContent=s.spotify_key?'Saved on the player':'Not set. Spotify won’t appear in the app until you add one.';
-  const p=s.dsp; setChk('dsee',p.dsee); setChk('dsee_drx',p.dsee_drx); setSel('dsee_mult',p.dsee_mult);
-  if(!$('hints').dataset.ok){$('hints').dataset.ok=1;
-    $('hints').innerHTML=['spotify','airplay','upnp'].map(k=>`<div class="item"><div class="txt">${NAMES[k]}</div><select id="h_${k}" onchange="dsp('hint_${k}',this.value)" aria-label="DSEE setting for ${NAMES[k]}">${HINTS.map(h=>`<option value="${h[0]}">${h[1]}</option>`).join('')}</select></div>`).join('');
-    $('routes').innerHTML=['spotify','airplay','upnp'].map(k=>`<div class="item"><div class="txt">${NAMES[k]}</div><label class="sw"><input type="checkbox" id="r_${k}" onchange="act('route',{src:'${k}',v:this.checked?'dsp':'pure'},this)" aria-label="Route ${NAMES[k]} through the DSP engine"><i></i></label></div>`).join('')}
-  ['spotify','airplay','upnp'].forEach(k=>{setSel('h_'+k,p.hints[k]);setChk('r_'+k,p.routes[k]==='dsp')});
-  setSel('output',p.output); setSel('upsample',p.upsample); setSel('crossfeed',p.crossfeed); setSel('tube',p.tube);
-  const eq=$('eq'),want=p.eqs.join('|'); if(eq.dataset.l!==want){eq.dataset.l=want;eq.innerHTML='<option value="off">Off</option>'+p.eqs.map(x=>`<option>${esc(x)}</option>`).join('')} setSel('eq',p.eq||'off');
+  const p=s.dsp; setChk('pure',p.pure); setChk('dsee',p.dsee); setChk('dynnorm',p.dynnorm); setChk('dsd',p.dsd); setSel('dcpl',p.dcpl); setSel('vinyl',p.vinyl);
+  $('sony').classList.toggle('off',p.pure); $$('#sony input,#sony select').forEach(e=>e.disabled=p.pure);
+  $('sonynote').textContent=p.pure?'Pure Play is on: Sony settings are paused and everything plays bit-perfect.':'Sony settings apply to Spotify, AirPlay and UPnP, and are paused while Pure Play is on. Roon, HQPlayer and PGGB always play bit-perfect.';
 }
 function theme(v){if(v){try{v==='system'?localStorage.removeItem('zm2-theme'):localStorage.setItem('zm2-theme',v)}catch(e){}}
   let t;try{t=localStorage.getItem('zm2-theme')}catch(e){}t=t==='light'||t==='dark'?t:'system';
@@ -388,7 +379,6 @@ async function poll(){if(document.hidden)return;try{render(await api('/api/state
 function start(){poll();clearInterval(timer);timer=setInterval(poll,2000);const h=location.hash.slice(1);if(['now','src','snd','sys'].includes(h))go(h)}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&timer)poll()});
 async function setKey(){const k=$('skeyin').value.trim();if(!k)return;const r=await act('spotify_key',k);if(r&&r.ok){$('skeyin').value='';toast('Key saved')}}
-async function autoeq(){const q=$('aq').value.trim();if(q){await act('autoeq',q);$('aq').value=''}}
 async function scan(){$('wl').innerHTML='<div class="item"><div class="txt"><small>Looking for networks…</small></div></div>';
   try{const l=await api('/api/wifi');
     $('wl').innerHTML=l.length?l.map((w,i)=>`<button data-i="${i}">${esc(w.ssid)}<span>${w.secure?'Secured':'Open'}, ${w.signal} dBm</span></button>`).join(''):'<div class="item"><div class="txt"><small>No networks found</small></div></div>';

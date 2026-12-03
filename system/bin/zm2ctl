@@ -6,6 +6,7 @@
 #   zm2ctl led get|set auto|off|restore
 #   zm2ctl quiet get|set on|off|restore
 #   zm2ctl dsp get|on|off|set <key> <val>|eq <preset|off>|autoeq <headphone>
+#   zm2ctl pure get|on [playing-source]|off|boot   Pure Play: bit-perfect, quiet, screen off soon, other sources paused
 #   zm2ctl web on|off|pin     browser control (off by default); pin makes a new PIN and unpairs all browsers
 #   zm2ctl status            one-line summary for the UI status bar
 W="wpa_cli -i wlan0 -p /run/wpa_supplicant"
@@ -59,7 +60,7 @@ quiet_procs() { # regex mask
 }
 quiet_apply() {
   changed=
-  q=$(cat /etc/zm2/quiet 2>/dev/null || echo on)
+  q=$(cat /etc/zm2/quiet 2>/dev/null || echo off)
   if [ "$q" = on ]; then
     f=$(cat /etc/zm2/cpu_freq 2>/dev/null || echo 1200000)
     echo performance > $CPUF/scaling_governor; echo $f > $CPUF/scaling_max_freq; echo $f > $CPUF/scaling_min_freq
@@ -114,6 +115,19 @@ eq_load() {     # AutoEQ ParametricEQ.txt -> eq= lines + preamp
   echo "eqname=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; true
 }
 
+
+# ---- Pure Play: Sony effects off, every route bit-perfect, quiet mode, other sources paused. Off puts it all back ----
+PS=/var/lib/zm2/pure          # what Pure Play changed, so off (or the next boot) can undo it
+PURE_KEYS="dsee output dcpl dynnorm vinyl"
+pure_off() {
+  [ -d $PS ] || { rm -f /run/zm2/pure; return 0; }
+  for k in $PURE_KEYS; do [ -f $PS/$k ] && { v=$(cat $PS/$k); grep -v "^$k=" $DSPC > $DSPC.t; [ "$v" = "-" ] || echo "$k=$v" >> $DSPC.t; mv $DSPC.t $DSPC; }; done
+  [ -f $PS/routes ] && cp $PS/routes $ROUTES; dsp_route
+  echo off > /etc/zm2/quiet; sync; quiet_apply
+  for u in $(cat $PS/paused 2>/dev/null); do systemctl start --no-block $u >/dev/null 2>&1; done
+  rm -rf $PS /run/zm2/pure; sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; true
+}
+
 # safe volume: every boot, source switch and source on/off starts at 20 on the dial
 fade_out() {   # ~0.3 s hardware fade, prints the level it came from
   v=$(amixer -c0 cget name='master volume' | sed -n 's/.*: values=//p'); v=${v:-0}
@@ -166,17 +180,20 @@ case "$1 $2" in
   "power set") case "$3" in battery|care|directdc) echo "$3" > /etc/zm2/power_mode; power_apply; echo ok ;; *) exit 2 ;; esac ;;
   "power restore") power_apply ;;
 
+  "gain set") case "$3" in on) g=1 ;; off) g=0 ;; *) exit 2 ;; esac   # high gain: both outputs, remembered by the player app
+    amixer -q -c0 cset name='headphone smaster btl gain mode' $g && amixer -q -c0 cset name='headphone smaster se gain mode' $g; echo $g > /etc/zm2/high_gain; sync; echo ok ;;
   "led get") cat /etc/zm2/led 2>/dev/null || echo auto ;;
   "led set") case "$3" in auto|off) echo "$3" > /etc/zm2/led; led_apply; echo ok ;; *) exit 2 ;; esac ;;
   "led restore") led_apply ;;
 
-  "quiet get") echo "$(cat /etc/zm2/quiet 2>/dev/null || echo on) $(cat $CPUF/scaling_cur_freq)" ;;
+  "quiet get") echo "$(cat /etc/zm2/quiet 2>/dev/null || echo off) $(cat $CPUF/scaling_cur_freq)" ;;
   "quiet set") case "$3" in on|off) echo "$3" > /etc/zm2/quiet; sync; quiet_apply; echo ok ;; *) exit 2 ;; esac ;;
   "quiet restore") quiet_apply ;;
 
   "bat reset") systemctl stop zm2-batd; rm -f /var/lib/zm2/batstats; systemctl start zm2-batd; echo ok ;;
 
-  "dsp get") cat $DSPC 2>/dev/null; for s in spotify airplay upnp; do echo "route_$s=$(route_of $s)"; done; echo "enabled=$(systemctl is-enabled zm2-dsp 2>/dev/null)"; cat /run/zm2/dsp 2>/dev/null; ls /etc/zm2/eq 2>/dev/null | sed 's/^/preset=/' ;;
+  "dsp get") cat $DSPC 2>/dev/null; for s in spotify airplay upnp; do echo "route_$s=$(route_of $s)"; done; echo "enabled=$(systemctl is-enabled zm2-dsp 2>/dev/null)"; cat /run/zm2/dsp 2>/dev/null; ls /etc/zm2/eq 2>/dev/null | sed 's/^/preset=/'
+    if [ -d $PS ]; then echo pure=on; for k in $PURE_KEYS; do v=$(cat $PS/$k 2>/dev/null); [ -n "$v" ] && [ "$v" != - ] && echo "$k=$v"; done; else echo pure=off; fi ;;
   "route get") for s in spotify airplay upnp; do echo "route_$s=$(route_of $s)"; done ;;
   "route set") case "$3" in spotify|airplay|upnp) ;; *) exit 2 ;; esac; case "$4" in dsp|pure) ;; *) exit 2 ;; esac
     touch $ROUTES; grep -v "^$3=" $ROUTES > $ROUTES.t; echo "$3=$4" >> $ROUTES.t; mv $ROUTES.t $ROUTES; dsp_route; echo ok ;;
@@ -187,7 +204,16 @@ case "$1 $2" in
     sed -i "s|^\\(\\s*device \\)\"zm2out\"|\\1\"zm2-upnp\"|; s|^\\(\\s*device \\)\"hw:CARD=[^\"]*\"|\\1\"zm2-upnp\"|" /etc/mpd.conf
     dsp_route; systemctl enable --now zm2-dsp >/dev/null 2>&1
     for u in soloist shairport-sync mpd; do systemctl is-active -q $u && systemctl restart $u; done; echo ok ;;
-  "dsp set") case "$3" in output|upsample|crossfeed|tube|preamp|dsee|dsee_mult|dsee_drx|headroom|hint_spotify|hint_airplay|hint_upnp) dsp_set "$3" "$4"; echo ok ;; *) exit 2 ;; esac ;;
+  "dsp set") case "$3" in output|upsample|crossfeed|tube|preamp|dsee|dsee_mult|dsee_drx|headroom|hint_spotify|hint_airplay|hint_upnp) dsp_set "$3" "$4"; echo ok ;;
+    dcpl) case "$4" in off|a_low|a_std|a_high|b_low|b_std|b_high) dsp_set dcpl "$4"; echo ok ;; *) exit 2 ;; esac ;;
+    dynnorm) case "$4" in 0|1) dsp_set dynnorm "$4"; echo ok ;; *) exit 2 ;; esac ;;
+    vinyl) case "$4" in off|standard|arm|turntable|surface) dsp_set vinyl "$4"; echo ok ;; *) exit 2 ;; esac ;;
+    *) exit 2 ;; esac ;;
+  "dsp migrate") # UI 1.0: Sony's DSEE setup (lossless tuning everywhere), the old extras neutral, quiet off
+    touch $DSPC; grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' -e '^crossfeed=' -e '^tube=' -e '^upsample=' -e '^hint_' $DSPC > $DSPC.t
+    printf 'crossfeed=0\ntube=off\nupsample=1\nhint_spotify=lossless\nhint_airplay=lossless\nhint_upnp=lossless\n' >> $DSPC.t; mv $DSPC.t $DSPC
+    [ -f /etc/zm2/ui1-migrated ] || { echo off > /etc/zm2/quiet; quiet_apply; printf 'spotify=dsp\nairplay=dsp\nupnp=dsp\n' > $ROUTES; dsp_route; : > /etc/zm2/ui1-migrated; }
+    sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; echo ok ;;
   "dsp eq")
     if [ "$3" = off ]; then grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' $DSPC > $DSPC.t; mv $DSPC.t $DSPC; systemctl kill -s HUP zm2-dsp 2>/dev/null; echo ok
     elif [ -f "/etc/zm2/eq/$3.txt" ]; then eq_load "/etc/zm2/eq/$3.txt" "$3"; echo ok; else echo "no preset"; exit 1; fi ;;
@@ -199,6 +225,25 @@ case "$1 $2" in
     curl -sfm 20 -o "/etc/zm2/eq/$name.txt" "$R/$path/$(echo "$name" | sed 's/ /%20/g; s/(/%28/g; s/)/%29/g')%20ParametricEQ.txt" || { echo "download failed"; exit 1; }
     eq_load "/etc/zm2/eq/$name.txt" "$name"; echo "loaded $name" ;;
 
+  "pure get") [ -f /run/zm2/pure ] && echo on || echo off ;;
+  "pure on")
+    [ -d $PS ] && { echo ok; exit 0; }
+    mkdir -p $PS /run/zm2; touch $DSPC $ROUTES
+    for k in $PURE_KEYS; do v=$(sed -n "s/^$k=//p" $DSPC | tail -1); echo "${v:--}" > $PS/$k; done
+    cp $ROUTES $PS/routes
+    # the engine turns bit-exact at once (nothing to do = integers passed through); new streams skip it entirely
+    grep -v -e '^dsee=' -e '^output=' -e '^dcpl=' -e '^dynnorm=' -e '^vinyl=' $DSPC > $DSPC.t; printf 'dsee=0\noutput=dev0\n' >> $DSPC.t; mv $DSPC.t $DSPC
+    printf 'spotify=pure\nairplay=pure\nupnp=pure\n' > $ROUTES; dsp_route
+    systemctl kill -s HUP zm2-dsp 2>/dev/null
+    echo on > /etc/zm2/quiet; sync; quiet_apply
+    keep=$3; : > $PS/paused   # pause the sources not playing (only when one is playing)
+    if [ -n "$keep" ] && svc_units "$keep" >/dev/null; then
+      for n in roon spotify airplay upnp hqplayer pggb; do [ "$n" = "$keep" ] && continue
+        for u in $(svc_units $n); do [ "$u" = zm2-arbiter ] && continue; systemctl is-active -q $u && { systemctl stop $u >/dev/null 2>&1; echo $u >> $PS/paused; }; done; done
+    fi
+    echo on > /run/zm2/pure; sync; echo ok ;;
+  "pure off") pure_off; echo ok ;;
+  "pure boot") pure_off ;;    # Pure Play never survives a restart
   "web on")
     [ -s /etc/zm2/web-pin ] || { umask 077; printf '%06d\n' $(( $(od -An -N4 -tu4 /dev/urandom) % 1000000 )) > /etc/zm2/web-pin; }
     systemctl enable --now zm2-web >/dev/null 2>&1 && echo "ok pin=$(cat /etc/zm2/web-pin)" ;;

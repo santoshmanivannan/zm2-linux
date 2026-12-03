@@ -79,11 +79,23 @@ def path_chip(n, dspst):
     if n.get("source") == "AirPlay": return "DIRECT"
     return "NATIVE DSD" if n.get("fmt", "").startswith("DSD") else "BIT-PERFECT"
 
+PS = "/var/lib/zm2/pure"
+def sony(conf, dspst):
+    pure = os.path.isdir(PS)
+    if pure:   # Pure Play is on: show the settings it will put back
+        for k in ("dsee", "output", "dcpl", "dynnorm", "vinyl"):
+            v = rd(os.path.join(PS, k)).strip()
+            if v and v != "-": conf[k] = v
+            elif v == "-": conf.pop(k, None)
+    return {"pure": pure, "dsee": conf.get("dsee", "1") == "1", "dcpl": conf.get("dcpl", "off"), "dynnorm": conf.get("dynnorm", "0") == "1",
+            "vinyl": conf.get("vinyl", "off"), "dsd": conf.get("output", "dev0") == "dev3",
+            "running": dspst.get("state") == "running", "dsee_active": dspst.get("dsee_active") == "1",
+            "input": dspst.get("input", ""), "outdev": dspst.get("output", ""), "stats": kv(rd("/run/zm2/dsp-stats").replace(" ", "\n"))}
+
 def state():
     try: os.utime("/run/zm2/web-active", None)
     except OSError: open("/run/zm2/web-active", "w").close()
     n = kv(rd("/run/zm2/now")); conf = kv(rd("/etc/zm2/dsp.conf")); dspst = kv(rd("/run/zm2/dsp")); routes = kv(rd("/etc/zm2/routes"))
-    eqs = sorted(f[:-4] for f in os.listdir("/etc/zm2/eq") if f.endswith(".txt")) if os.path.isdir("/etc/zm2/eq") else []
     def num(k, d=0):
         try: return int(n.get(k, d))
         except ValueError: return d
@@ -93,15 +105,9 @@ def state():
                 "chip": path_chip(n, dspst), "vol": num("vol"), "limit": num("limit", 120)},
         "device": {"jack": n.get("jack", ""), "battery": num("battery"), "online": n.get("online") == "1", "batst": n.get("batst", "").replace("_", " "),
                    "ip": n.get("ip", ""), "ssid": n.get("ssid", ""), "power": (rd("/etc/zm2/power_mode").strip() or "battery"),
-                   "quiet": (rd("/etc/zm2/quiet").strip() or "on"), "led": (rd("/etc/zm2/led").strip() or "auto")},
+                   "led": (rd("/etc/zm2/led").strip() or "auto"), "gain": rd("/etc/zm2/high_gain").strip() == "1"},
         "services": services(),
-        "dsp": {"dsee": conf.get("dsee", "1") == "1", "dsee_mult": int(conf.get("dsee_mult", "4") or 4), "dsee_drx": conf.get("dsee_drx", "1") == "1",
-                "hints": {s: conf.get("hint_" + s, "lossless") for s in SOURCES},
-                "routes": {s: routes.get(s, "dsp" if s in ("spotify", "airplay") else "pure") for s in SOURCES},
-                "output": conf.get("output", "dev0"), "upsample": conf.get("upsample", "1"), "crossfeed": conf.get("crossfeed", "0"),
-                "tube": conf.get("tube", "off"), "eq": conf.get("eqname", ""), "eqs": eqs,
-                "running": dspst.get("state") == "running", "dsee_active": dspst.get("dsee_active") == "1",
-                "input": dspst.get("input", ""), "outdev": dspst.get("output", ""), "stats": kv(rd("/run/zm2/dsp-stats").replace(" ", "\n"))},
+        "dsp": sony(conf, dspst),
         "spotify_key": bool(re.search(r"^SOLOIST_API_KEY=.+", rd("/etc/soloist/env"), re.M)),
     }
 
@@ -127,24 +133,19 @@ def act(a, v):
         if name not in SERVICES or not isinstance(on, bool): return {"ok": False, "err": "bad service"}
         return bg("service-" + name, [CTL, "service", "on" if on else "off", name])
     if a == "power" and x in ("battery", "care", "directdc"): rc, o = run([CTL, "power", "set", x]); return {"ok": rc == 0}
-    if a == "quiet" and x in ("on", "off"): return bg("quiet", [CTL, "quiet", "set", x], 60)
     if a == "led" and x in ("auto", "off"): rc, o = run([CTL, "led", "set", x]); return {"ok": rc == 0}
-    if a == "route" and v.get("src") in SOURCES and x in ("dsp", "pure"): rc, o = run([CTL, "route", "set", v["src"], x]); return {"ok": rc == 0}
     if a == "dsp":
-        k = v.get("key"); ok = {
-            "dsee": ("0", "1"), "dsee_mult": ("2", "4"), "dsee_drx": ("0", "1"), "output": ("dev0", "dev3"), "upsample": ("1", "2", "4", "8"),
-            "crossfeed": ("0", "1", "2", "3"), "tube": ("off", "warm", "triode", "pentode"),
-            "hint_spotify": ("lossless", "lossy", "aac", "mp3", "fun"), "hint_airplay": ("lossless", "lossy", "aac", "mp3", "fun"),
-            "hint_upnp": ("lossless", "lossy", "aac", "mp3", "fun")}
+        k = v.get("key"); ok = {"dsee": ("0", "1"), "output": ("dev0", "dev3"), "dynnorm": ("0", "1"),
+            "dcpl": ("off", "a_low", "a_std", "a_high", "b_low", "b_std", "b_high"), "vinyl": ("off", "standard", "arm", "turntable", "surface")}
+        if os.path.isdir(PS): return {"ok": False, "err": "Pure Play is on"}
         if k in ok and str(x) in ok[k]: rc, o = run([CTL, "dsp", "set", k, str(x)]); return {"ok": rc == 0}
         return {"ok": False, "err": "bad setting"}
-    if a == "eq":
-        if x == "off": rc, o = run([CTL, "dsp", "eq", "off"]); return {"ok": rc == 0}
-        eqs = [f[:-4] for f in os.listdir("/etc/zm2/eq") if f.endswith(".txt")] if os.path.isdir("/etc/zm2/eq") else []
-        if x in eqs: rc, o = run([CTL, "dsp", "eq", x]); return {"ok": rc == 0}
-        return {"ok": False, "err": "no such preset"}
-    if a == "autoeq" and isinstance(x, str) and re.fullmatch(r"[\w .()+\-/']{2,80}", x):
-        return bg("autoeq", [CTL, "dsp", "autoeq"] + x.split(), 60)
+    if a == "pure" and x in ("on", "off"):
+        if x == "off": return bg("pure", [CTL, "pure", "off"], 60)
+        keep = {"Roon": "roon", "Spotify": "spotify", "AirPlay": "airplay", "UPnP": "upnp", "HQPlayer": "hqplayer", "PGGB": "pggb"}
+        n = kv(rd("/run/zm2/now")); src = keep.get(n.get("source", ""), "") if n.get("open", "0") != "0" else ""
+        return bg("pure", [CTL, "pure", "on"] + ([src] if src else []), 60)
+    if a == "gain" and x in ("on", "off"): rc, o = run([CTL, "gain", "set", x]); return {"ok": rc == 0}
     if a == "wifi_scan": return bg("wifi_scan", [CTL, "wifi", "scan"], 30)
     if a == "wifi_connect" and isinstance(v.get("ssid"), str) and 0 < len(v["ssid"]) <= 32:
         pw = v.get("password") or ""

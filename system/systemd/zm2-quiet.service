@@ -7,6 +7,7 @@ Before=roonbridge.service soloist.service shairport-sync.service nqptp.service m
 [Service]
 Type=oneshot
 RemainAfterExit=yes
+ExecStart=/usr/local/lib/zm2/zm2ctl pure boot
 ExecStart=/usr/local/lib/zm2/zm2ctl quiet restore
 
 [Install]

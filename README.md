@@ -40,12 +40,13 @@ It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPl
 | Streaming | Roon Bridge (RAAT), Spotify Connect, AirPlay 2 (shairport-sync), UPnP / OpenHome renderer (MPD + upmpdcli), HQPlayer NAA, PGGB-Audio-Link. Each can be switched on or off on the player |
 | Now playing | Album art, track info and transport controls on the player for Spotify, Roon, AirPlay, UPnP and HQPlayer. Track names in most scripts (Latin, Cyrillic, Greek, Chinese, Japanese, Korean) |
 | Pure path | Roon, HQPlayer, PGGB and native DSD go straight to the DAC: no resampling, no software volume, no ALSA conversion |
-| DSP path | Spotify, AirPlay and UPnP go through a small engine by default, mainly for DSEE Ultimate. Each can be switched to the pure path |
-| DSEE Ultimate | Sony's own library, both stages (dynamic range and high-frequency restoration), per-source tuning |
+| DSP path | Spotify, AirPlay and UPnP go through a small engine that runs Sony's own sound settings. With every setting off it passes the samples through untouched |
+| DSEE Ultimate | Sony's own library, both stages (dynamic range and high-frequency restoration), set up the way Sony's player sets it up |
 | DSD | Native DSD (not DoP), plus DSD Remaster through the ZM2's FPGA |
-| Engine options | Parametric EQ with AutoEQ lookup, crossfeed, tube-style harmonics, upsampler. All off by default |
+| Sony sound settings | DSEE Ultimate and DSD Remastering work today. DC Phase Linearizer, Dynamic Normalizer and Vinyl Processor are in the UI with Sony's options and are saved, but the engine does not apply them yet |
+| Pure Play | One switch on the Now playing screen: Sony effects off, every source bit-perfect, quiet CPU mode, other sources paused, screen off after 10 s. Power mode and the charge light are left as they are |
 | Power | Battery, Care (Sony's gentler charge limit) and Direct DC, with optional automatic top-up and a battery statistics page |
-| UI | Touch UI built for the 720x1280 screen: big controls, on-screen keyboard, Wi-Fi setup, volume limit, high gain, time zone, themes, live engine health |
+| UI | Touch UI built for the 720x1280 screen. Four tabs: Now playing (art first, on-screen volume, a format pill that opens the signal path and engine health), Sound, Sources, Settings |
 | Safety | Volume starts at 20 at boot and whenever a different source takes over |
 
 ## How it boots
@@ -79,11 +80,11 @@ Bit-perfect behaviour was checked on the player with a read-only ALSA probe (`to
 - Runs **Sony's unmodified DSEE Ultimate library** inside a minimal Android 11 sandbox on Linux, driven by a small helper (`dsee/`). It is not a reimplementation.
 - The library and its model files come **from your own player** at install time (`dsee/fetch-from-device.sh`). They are not in this repository.
 - Both stages: dynamic range restoration (DRX) and high-frequency / bit-depth restoration (DSX), output at 4x (for example 44.1k in, 176.4k out).
-- Per-source tuning: Lossless, Lossy, AAC 256, MP3 and Fun (lossy tuning at any input rate).
+- Same as Sony: streaming apps reach DSEE as lossless PCM, so it uses Sony's lossless tuning for every source, and only on 44.1/48 kHz input.
 - 3 dB of headroom after DSEE so restored peaks never clip.
 - Measured: about 6 ms of processing per 23 ms block on one core, zero dropouts.
 
-![DSEE tuning](screenshots/03-dsee-ultimate-tuning.png)
+![Sound settings](screenshots/03-sound-settings.png)
 
 ## DSD
 
@@ -106,7 +107,7 @@ Direct DC auto top-up (default `40 60 15` in `/etc/zm2/topup`): below 40% while 
 
 Off by default. Switch it on in Settings > Web control and the player shows a 6-digit PIN. Open `http://zm2.local` (or the player's address) in a browser on the same Wi-Fi and enter the PIN once.
 
-From the browser you can see what's playing (cover, format, signal path), use play/pause, next, previous and volume, turn endpoints on and off, change DSEE, DSP and power settings, paste your Spotify (Soloist) API key, and change Wi-Fi.
+From the browser you can see what's playing (cover, format, signal path), use play/pause, next, previous and volume, turn endpoints on and off, switch Pure Play, change the Sony sound settings, high gain and power mode, paste your Spotify (Soloist) API key, and change Wi-Fi.
 
 - It runs on the two non-audio CPU cores at the lowest priority, and only reads player state while a page is open.
 - Every action is on a fixed list and runs without a shell. Other websites can't send commands through your browser.
@@ -127,7 +128,7 @@ None of these change the audio data. The aim is a quiet, steady machine feeding 
 | Misc | Journal in RAM, Wi-Fi power save off, no Bluetooth, NTP via systemd-timesyncd |
 | Footprint | ~255 MB RAM used with Spotify and PGGB running, of ~3.4 GB |
 
-The core split, fixed clock and idle settings sit behind the **Quiet mode** switch in Settings.
+The core split, fixed clock and idle settings switch on with **Pure Play**.
 
 ## What is and is not in this repo
 
@@ -147,7 +148,7 @@ All Sony files are copied from **your own unit** by the fetch scripts. Third-par
 kernel/        patches against Sony's 5.4 GPL source, .config, boot command line, mkbootimg (header v3)
 initramfs/     init: card boot with fallback counter, RAM rescue system, USB network link
 modules/       aloop2 (DAC-clocked loopback), Wi-Fi driver patch, touch driver build notes
-engine/        zm2-dsp: capture, DSEE hand-off, EQ/crossfeed/tube/upsampler, headroom, DAC output
+engine/        zm2-dsp: capture, DSEE hand-off, headroom, DAC output (older EQ/crossfeed/tube code is still in it, unused)
 dsee/          bionic helper (no NDK), sandbox setup, fetch-from-device.sh
 ui/            zm2-ui (LVGL 9.2): sources, fonts, lv_conf.h, Makefile
 system/        zm2ctl, watchers, battery daemon, Direct DC top-up, systemd units, ALSA config, install.sh
