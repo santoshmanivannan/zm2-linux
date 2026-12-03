@@ -89,7 +89,7 @@ int main(void) {
         char dump[2048] = ""; if (regs_path[0]) rd(regs_path, dump, sizeof dump);
         int ite = reg(dump, 0x0f), mv = reg(dump, 0x09), tk = reg(dump, 0x08);
         int level = rd_int("/sys/class/power_supply/battery/capacity", -1), online = rd_int("/sys/class/power_supply/bq25898-charger/online", 0);
-        char status[32], mode[16]; rd_str("/sys/class/power_supply/battery/status", status, sizeof status, "Unknown"); rd_str("/etc/zm2/power_mode", mode, sizeof mode, "battery");
+        char status[32], mode[16]; rd_str("/sys/class/power_supply/battery/status", status, sizeof status, "Unknown"); rd_str("/etc/zm2/power_mode", mode, sizeof mode, "care");
         int screen = rd_int("/sys/class/backlight/pwm_backlight/bl_power", 0) == 0;
         char src[48], fmt[32]; source(src, sizeof src, fmt, sizeof fmt);
         int discharging = !online && ite > 0;

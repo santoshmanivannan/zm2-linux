@@ -36,11 +36,14 @@ led_apply() {
   else echo none > $LED/trigger; echo 1 > $LED/brightness; fi                                                # solid: charging
 }
 
+care_limit() { l=$(cat /etc/zm2/care_limit 2>/dev/null); case "$l" in [5-9][0-9]|100) echo $l ;; *) echo 76 ;; esac; }
 power_apply() {
-  m=$(cat /etc/zm2/power_mode 2>/dev/null || echo battery)
+  m=$(cat /etc/zm2/power_mode 2>/dev/null || echo care)
   case "$m" in
     directdc) echo 0 > $CH/care_mode; echo 1 > $CH/zm2_direct_dc ;;
-    care)     echo 0 > $CH/zm2_direct_dc; echo 1 > $CH/care_mode ;;
+    care)     # Sony's lower charge voltage, plus a hard stop at the care limit (default 76%): from there USB runs the player
+              echo 1 > $CH/care_mode; cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo 0)
+              [ "$cap" -ge "$(care_limit)" ] && echo 1 > $CH/zm2_direct_dc || echo 0 > $CH/zm2_direct_dc ;;
     *)        echo 0 > $CH/zm2_direct_dc; echo 0 > $CH/care_mode ;;
   esac 2>/dev/null
   led_apply
@@ -176,7 +179,7 @@ case "$1 $2" in
     if [ "$3" = spotify ] && ! grep -q "^SOLOIST_API_KEY=." /etc/soloist/env 2>/dev/null; then echo "needs your Soloist API key (see README)"; else echo ok; fi ;;
   "service off") u=$(svc_units "$3") || exit 2; systemctl disable --now $u >/dev/null 2>&1; safe_vol; echo ok ;;
 
-  "power get") echo "$(cat /etc/zm2/power_mode 2>/dev/null || echo battery) online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null) dc=$(cat $CH/zm2_direct_dc 2>/dev/null) care=$(cat $CH/care_mode 2>/dev/null)" ;;
+  "power get") echo "$(cat /etc/zm2/power_mode 2>/dev/null || echo care) online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null) dc=$(cat $CH/zm2_direct_dc 2>/dev/null) care=$(cat $CH/care_mode 2>/dev/null)" ;;
   "power set") case "$3" in battery|care|directdc) echo "$3" > /etc/zm2/power_mode; power_apply; echo ok ;; *) exit 2 ;; esac ;;
   "power restore") power_apply ;;
 
@@ -255,6 +258,6 @@ case "$1 $2" in
     btl=$(amixer -c0 cget name='jack status btl' 2>/dev/null | sed -n 's/.*: values=//p')
     se=$(amixer -c0 cget name='jack status se' 2>/dev/null | sed -n 's/.*: values=//p')
     jack=none; [ "$se" != 0 ] && [ -n "$se" ] && jack=3.5; [ "$btl" = 1 ] && jack=4.4
-    echo "$jack|$(cat /etc/zm2/power_mode 2>/dev/null || echo battery)|$(cat /sys/class/power_supply/battery/capacity)|$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null || echo 0)|$(cat /sys/class/power_supply/battery/status 2>/dev/null | tr ' ' '_')" ;;
+    echo "$jack|$(cat /etc/zm2/power_mode 2>/dev/null || echo care)|$(cat /sys/class/power_supply/battery/capacity)|$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null || echo 0)|$(cat /sys/class/power_supply/battery/status 2>/dev/null | tr ' ' '_')" ;;
   *) sed -n '2,8p' "$0"; exit 2 ;;
 esac

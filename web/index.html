@@ -287,7 +287,7 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
 const $=id=>document.getElementById(id), $$=s=>document.querySelectorAll(s);
 let coverSeq=-2, hold={vol:0,limit:0}, timer=null;
 const NAMES={roon:'Roon Bridge',spotify:'Spotify',airplay:'AirPlay',upnp:'UPnP / DLNA',hqplayer:'HQPlayer NAA',pggb:'PGGB Audio Link'};
-const PM={battery:'Normal charging',care:'Sony’s gentler charge limit, for battery life',directdc:'With USB connected, USB runs the player and the battery waits as backup'};
+const PM={battery:'Normal charging',care:'Charging stops at 76% to keep the battery healthy; USB runs the player from there',directdc:'With USB connected, USB runs the player and the battery waits as backup'};
 const SRCKEY={Spotify:'spotify',AirPlay:'airplay',UPnP:'upnp'};
 const esc=t=>String(t??'').replace(/[&<>"]/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
 function toast(t){const e=$('toast');e.textContent=t;e.classList.add('show');clearTimeout(e._t);e._t=setTimeout(()=>e.classList.remove('show'),2400)}

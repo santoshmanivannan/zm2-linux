@@ -54,7 +54,7 @@ for b in zm2ctl zm2-wifi zm2-android zm2-part zm2-slot; do ln -sf /usr/local/lib
 echo "== configuration"
 mkdir -p $RF/etc/zm2 $RF/etc/soloist $RF/etc/wpa_supplicant $RF/etc/systemd/journald.conf.d $RF/etc/systemd/network $RF/etc/ssh/sshd_config.d $RF/etc/systemd/logind.conf.d
 cp $S/repo/system/etc/zm2/* $RF/etc/zm2/
-echo battery > $RF/etc/zm2/power_mode
+echo care > $RF/etc/zm2/power_mode
 cp $S/repo/system/etc/asound.conf $S/repo/system/etc/shairport-sync.conf $S/repo/system/etc/mpd.conf $S/repo/system/etc/upmpdcli.conf $S/repo/system/etc/pggb-audio-link.conf $RF/etc/
 cp $S/repo/system/etc/logind.conf.d/* $RF/etc/systemd/logind.conf.d/
 cp $S/repo/system/etc/modprobe.d/* $RF/etc/modprobe.d/

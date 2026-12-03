@@ -104,7 +104,7 @@ def state():
                 "album": n.get("album", ""), "cover": num("cover_seq") if os.path.exists(COVER) else None, "format": fmt_text(n),
                 "chip": path_chip(n, dspst), "vol": num("vol"), "limit": num("limit", 120)},
         "device": {"jack": n.get("jack", ""), "battery": num("battery"), "online": n.get("online") == "1", "batst": n.get("batst", "").replace("_", " "),
-                   "ip": n.get("ip", ""), "ssid": n.get("ssid", ""), "power": (rd("/etc/zm2/power_mode").strip() or "battery"),
+                   "ip": n.get("ip", ""), "ssid": n.get("ssid", ""), "power": (rd("/etc/zm2/power_mode").strip() or "care"),
                    "led": (rd("/etc/zm2/led").strip() or "auto"), "gain": rd("/etc/zm2/high_gain").strip() == "1"},
         "services": services(),
         "dsp": sony(conf, dspst),

@@ -1001,7 +1001,7 @@ static void wifi_open_cb(lv_event_t *e) { lv_obj_remove_flag(wifi_scr, LV_OBJ_FL
 static lv_obj_t *pw_seg, *pw_desc, *set_wifi_sub, *bat_row_lbl;
 static const char *PW_DESC[3] = {
     "Battery: normal charging when USB is connected. The light shows charging.",
-    "Care: Sony's gentler charge limit, for a longer battery life.",
+    "Care: charging stops at 76% to keep the battery healthy, then USB runs the player. Charging starts again at 73%.",
     "Direct DC: with USB connected, USB runs the player and the battery waits as backup. The light stays off." };
 static void power_cb(lv_event_t *e) {
     int i = seg_index(e); static const char *m[3] = {"battery", "care", "directdc"};
@@ -1067,7 +1067,9 @@ static void bat_update(void) {
     kv(b, "screen", scr, sizeof scr); kv(b, "mode", mode, sizeof mode);
     lv_label_set_text_fmt(bat_big, "%s%%", lvl);
     char h[24];
-    if (atoi(onl)) lv_label_set_text(bat_left, !strcmp(mode, "directdc") ? "On USB power (Direct DC): the battery is not being used" : "On USB power: charging");
+    if (atoi(onl)) { char st[24]; pthread_mutex_lock(&SM); snprintf(st, sizeof st, "%s", S.batst); pthread_mutex_unlock(&SM);
+        lv_label_set_text(bat_left, !strcmp(mode, "directdc") ? "On USB power (Direct DC): the battery is not being used"
+            : !strncmp(st, "Charging", 8) ? "On USB power: charging" : !strcmp(mode, "care") ? "On USB power: Care limit reached, the battery is resting" : "On USB power: not charging"); }
     else if (ma[0]) { hours_text(h, sizeof h, atof(hl)); lv_label_set_text_fmt(bat_left, "%s left at the current use", h); }
     else lv_label_set_text(bat_left, "Measuring drain (needs a few minutes on battery)");
     { char d[64] = "-", line[300]; if (ma[0]) snprintf(d, sizeof d, "%s mA  (%.2f W)", ma, atof(mw) / 1000); else if (atoi(onl)) snprintf(d, sizeof d, "0 (USB powered)");
@@ -1305,7 +1307,7 @@ int main(void) {
     bright = load_setting_int("brightness", 5); if (bright < 1) bright = 5;
     sleep_after = load_setting_int("screen_off", 60);
     set_theme(load_setting_int("theme", 0)); pure_on = access("/run/zm2/pure", F_OK) == 0;
-    char pm[32] = ""; read_file("/etc/zm2/power_mode", pm, sizeof pm); cur_power = !strncmp(pm, "care", 4) ? 1 : !strncmp(pm, "directdc", 8) ? 2 : 0;
+    char pm[32] = ""; read_file("/etc/zm2/power_mode", pm, sizeof pm); cur_power = !pm[0] || !strncmp(pm, "care", 4) ? 1 : !strncmp(pm, "directdc", 8) ? 2 : 0;
     glob_t g; if (!glob("/sys/module/*/parameters/zm2_volume_limit", 0, NULL, &g) && g.gl_pathc) snprintf(limit_path, sizeof limit_path, "%s", g.gl_pathv[0]); globfree(&g);
     snd_ctl_open(&ctl, "hw:0", 0);
     if (load_setting_int("high_gain", 0)) { ctl_set("headphone smaster btl gain mode", 1, 1); ctl_set("headphone smaster se gain mode", 1, 1); }
