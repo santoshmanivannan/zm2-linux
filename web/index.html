@@ -342,7 +342,7 @@ function chain(s){
   $('chain').className='chain'+(idle?' idle':'');
   $('chain').innerHTML=st.map((x,i)=>`<div class="stage${i===1&&pk?' '+pk:''}"><small>${x[0]}</small><b>${esc(x[1])}</b><span>${esc(x[2])||'&nbsp;'}</span></div>`).join('');
   const h=p.stats||{};
-  $('health').innerHTML=p.running&&h.blocks?`<span>Dropouts <b>${(+h.gaps||0)+(+h.out_xruns||0)}</b></span><span>Clipping <b>${h.clipped||0}</b></span>${p.dsee_active?`<span>DSEE time per block <b>${esc(h.dsee_max_ms)} ms</b></span>`:''}<span>Peak <b>${+h.peak>0?(20*Math.log10(+h.peak)).toFixed(1)+' dBFS':'-'}</b></span>`:'';
+  $('health').innerHTML=p.running&&h.blocks?`<span>Dropouts <b>${+h.out_xruns||0}</b></span><span>Clipping <b>${h.clipped||0}</b></span>${p.dsee_active?`<span>DSEE time per block <b>${esc(h.dsee_max_ms)} ms</b></span>`:''}<span>Peak <b>${+h.peak>0?(20*Math.log10(+h.peak)).toFixed(1)+' dBFS':'-'}</b></span>`:'';
 }
 function render(s){
   const n=s.now,dv=s.device,on=n.chip!=='IDLE';
