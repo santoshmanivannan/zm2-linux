@@ -144,7 +144,7 @@ static void read_hw_params(state_t *t) {
 static void spotify_meta(state_t *t) {
     char buf[2048];
     if (run(SOLOIST " now --json 2>/dev/null | jq -r '[(.status//\"\"), (.item.decorations.identity.name//\"\"),"
-            " ([paths(scalars) as $p | select(($p|map(tostring)|join(\".\")|test(\"artist\")) and ($p[-1]==\"name\")) | getpath($p)] | first // \"\"),"
+            " (([(.item.decorations.creators // [])[] | .entity.decorations.identity.name // empty] | join(\", \")) as $c | if $c != \"\" then $c else ([paths(scalars) as $p | select(($p|map(tostring)|join(\".\")|test(\"artist\")) and ($p[-1]==\"name\")) | getpath($p)] | first // \"\") end),"
             " (.item.decorations.parent.entity.decorations.identity.name//\"\"),"
             " (((.item.decorations.visual_identity.cover // []) | map(select(.size==\"large\")) | .[0].url) // \"\")] | .[]' 2>/dev/null", buf, sizeof buf) != 0) return;
     char *l[5] = {0}; int i = 0; char *p = buf;
@@ -571,15 +571,16 @@ static void read_dsp_run(void) {
     if ((x = strstr(b, "\ninput="))) sscanf(x + 7, "%23s %u", r_in_fmt, &r_in_rate);
     if ((x = strstr(b, "\noutput="))) sscanf(x + 8, "%7s %u", r_out_dev, &r_out_rate);
 }
+static void rate_q(char *b, size_t n, unsigned r) { if (r % 1000) snprintf(b, n, "%.1f kHz", r / 1000.0); else snprintf(b, n, "%u kHz", r / 1000); }
 static void fmt_q(char *b, size_t n, const char *f, unsigned r) {
     if (!f || !f[0] || !r || f[0] == '-') { snprintf(b, n, "-"); return; }
     if (!strncmp(f, "DSD_U8", 6)) snprintf(b, n, "DSD%u", r * 8 / 44100);
     else if (!strncmp(f, "DSD_U16", 7)) snprintf(b, n, "DSD%u", r * 16 / 44100);
     else if (!strncmp(f, "DSD_U32", 7)) snprintf(b, n, "DSD%u", r * 32 / 44100);
+    else if (!strncmp(f, "FLOAT", 5)) rate_q(b, n, r);   /* decoded by the app to float: the bit depth isn't known here */
     else { const char *bits = !strncmp(f, "S16", 3) ? "16" : !strncmp(f, "S24", 3) ? "24" : "32";
            if (r % 1000) snprintf(b, n, "%.1f kHz / %s bit", r / 1000.0, bits); else snprintf(b, n, "%u kHz / %s bit", r / 1000, bits); }
 }
-static void rate_q(char *b, size_t n, unsigned r) { if (r % 1000) snprintf(b, n, "%.1f kHz", r / 1000.0); else snprintf(b, n, "%u kHz", r / 1000); }
 static int enhanced(const state_t *t) { return t->open && ((g_dsp_active && r_dsee) || t->open == 2); }
 static void source_fmt(const state_t *t, char *b, size_t n) {   /* what the source sends */
     if (g_dsp_active && r_in_rate) fmt_q(b, n, r_in_fmt, r_in_rate); else fmt_q(b, n, t->fmt, t->rate);
