@@ -8,6 +8,7 @@
 <meta name="theme-color" content="#18191c" media="(prefers-color-scheme: dark)">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <title>ZM2</title>
+<script>try{const t=localStorage.getItem('zm2-theme');if(t==='light'||t==='dark')document.documentElement.dataset.theme=t}catch(e){}</script>
 <style>
 :root{
   --canvas:#f3f4f6;--side:#e9ebee;--surface:#fff;--line:#e0e3e8;--ink:#15171b;--muted:#6b717c;--faint:#a3a8b1;
@@ -15,9 +16,13 @@
   --r-lg:14px;--shadow:0 1px 2px rgba(20,24,32,.06),0 0 0 .5px rgba(20,24,32,.07);
   --font:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI",system-ui,sans-serif;
 }
-@media (prefers-color-scheme:dark){:root{
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){color-scheme:dark;
   --canvas:#18191c;--side:#1f2124;--surface:#25272b;--line:#34373d;--ink:#eceef2;--muted:#9a9fa9;--faint:#6b7079;
   --accent:#6f8cff;--accent-ink:#0d1330;--good:#3ccf91;--warn:#ff8a52;--track:#3a3d44;--shadow:0 0 0 .5px rgba(255,255,255,.07)}}
+:root[data-theme=dark]{color-scheme:dark;
+  --canvas:#18191c;--side:#1f2124;--surface:#25272b;--line:#34373d;--ink:#eceef2;--muted:#9a9fa9;--faint:#6b7079;
+  --accent:#6f8cff;--accent-ink:#0d1330;--good:#3ccf91;--warn:#ff8a52;--track:#3a3d44;--shadow:0 0 0 .5px rgba(255,255,255,.07)}
+:root[data-theme=light]{color-scheme:light}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;height:100%}
 body{background:var(--canvas);color:var(--ink);font:15px/1.45 var(--font);-webkit-font-smoothing:antialiased;font-variant-numeric:tabular-nums}
@@ -259,6 +264,9 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
         <div class="item"><div class="txt">Charge light</div><div class="seg" id="led"><button data-v="auto">Auto</button><button data-v="off">Off</button></div></div>
         <div class="item"><div class="txt">Quiet mode<small>Gives audio its own CPU core and pauses background work</small></div><label class="sw"><input type="checkbox" id="quiet" onchange="act('quiet',this.checked?'on':'off',this)"><i></i></label></div>
       </div></div>
+      <div class="group"><h2>Appearance</h2><div class="list">
+        <div class="item"><div class="txt">Color scheme<small>For this browser only</small></div><div class="seg" id="theme"><button data-v="system">System</button><button data-v="light">Light</button><button data-v="dark">Dark</button></div></div>
+      </div></div>
       <div class="group"><h2>Wi-Fi</h2><div class="list">
         <div class="item"><div class="txt" id="wifi">-</div><button class="btn" onclick="scan()">Choose network</button></div>
         <div class="wifi" id="wl"></div>
@@ -369,6 +377,13 @@ function render(s){
   setSel('output',p.output); setSel('upsample',p.upsample); setSel('crossfeed',p.crossfeed); setSel('tube',p.tube);
   const eq=$('eq'),want=p.eqs.join('|'); if(eq.dataset.l!==want){eq.dataset.l=want;eq.innerHTML='<option value="off">Off</option>'+p.eqs.map(x=>`<option>${esc(x)}</option>`).join('')} setSel('eq',p.eq||'off');
 }
+function theme(v){if(v){try{v==='system'?localStorage.removeItem('zm2-theme'):localStorage.setItem('zm2-theme',v)}catch(e){}}
+  let t;try{t=localStorage.getItem('zm2-theme')}catch(e){}t=t==='light'||t==='dark'?t:'system';
+  if(t==='system')delete document.documentElement.dataset.theme;else document.documentElement.dataset.theme=t;
+  const dk=t==='dark'||(t==='system'&&matchMedia('(prefers-color-scheme: dark)').matches);
+  $$('meta[name=theme-color]').forEach(m=>{m.removeAttribute('media');m.content=dk?'#18191c':'#f3f4f6'});
+  seg('theme',t,theme)}
+theme();matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=>theme());
 async function poll(){if(document.hidden)return;try{render(await api('/api/state'))}catch(e){}}
 function start(){poll();clearInterval(timer);timer=setInterval(poll,2000);const h=location.hash.slice(1);if(['now','src','snd','sys'].includes(h))go(h)}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&timer)poll()});
