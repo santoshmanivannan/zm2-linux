@@ -1001,7 +1001,7 @@ static void wifi_open_cb(lv_event_t *e) { lv_obj_remove_flag(wifi_scr, LV_OBJ_FL
 static lv_obj_t *pw_seg, *pw_desc, *set_wifi_sub, *bat_row_lbl;
 static const char *PW_DESC[3] = {
     "Battery: normal charging when USB is connected. The light shows charging.",
-    "Care: charging stops at 76% to keep the battery healthy, then USB runs the player. Charging starts again at 73%.",
+    "Care: charging stops at 76% to keep the battery healthy, then USB runs the player. Charging starts again at 50%.",
     "Direct DC: with USB connected, USB runs the player and the battery waits as backup. The light stays off." };
 static void power_cb(lv_event_t *e) {
     int i = seg_index(e); static const char *m[3] = {"battery", "care", "directdc"};

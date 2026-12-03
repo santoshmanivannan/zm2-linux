@@ -43,7 +43,9 @@ power_apply() {
     directdc) echo 0 > $CH/care_mode; echo 1 > $CH/zm2_direct_dc ;;
     care)     # Sony's lower charge voltage, plus a hard stop at the care limit (default 76%): from there USB runs the player
               echo 1 > $CH/care_mode; cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo 0)
-              [ "$cap" -ge "$(care_limit)" ] && echo 1 > $CH/zm2_direct_dc || echo 0 > $CH/zm2_direct_dc ;;
+              # switching into Care: rest the battery if it is already above the restart level (50%), so it doesn't charge from 51% to 76%
+              r=$(cat /etc/zm2/care_resume 2>/dev/null || echo 50); c=$(cat /var/lib/zm2/care-charging 2>/dev/null || echo 0)
+              [ "$c" != 1 ] && [ "$cap" -gt "${r:-50}" ] && echo 1 > $CH/zm2_direct_dc || echo 0 > $CH/zm2_direct_dc ;;
     *)        echo 0 > $CH/zm2_direct_dc; echo 0 > $CH/care_mode ;;
   esac 2>/dev/null
   led_apply
