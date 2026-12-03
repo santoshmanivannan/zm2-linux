@@ -100,7 +100,8 @@ def state():
                 "routes": {s: routes.get(s, "dsp" if s in ("spotify", "airplay") else "pure") for s in SOURCES},
                 "output": conf.get("output", "dev0"), "upsample": conf.get("upsample", "1"), "crossfeed": conf.get("crossfeed", "0"),
                 "tube": conf.get("tube", "off"), "eq": conf.get("eqname", ""), "eqs": eqs,
-                "running": dspst.get("state") == "running", "dsee_active": dspst.get("dsee_active") == "1", "stats": rd("/run/zm2/dsp-stats").strip()},
+                "running": dspst.get("state") == "running", "dsee_active": dspst.get("dsee_active") == "1",
+                "input": dspst.get("input", ""), "outdev": dspst.get("output", ""), "stats": kv(rd("/run/zm2/dsp-stats").replace(" ", "\n"))},
         "spotify_key": bool(re.search(r"^SOLOIST_API_KEY=.+", rd("/etc/soloist/env"), re.M)),
     }
 
