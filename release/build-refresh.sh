@@ -1,0 +1,43 @@
+#!/bin/sh
+# zm2-linux release, refresh: re-apply the repository and new binaries to an existing stage-2 rootfs, then scrub.
+# Use instead of stage 1 + 2 when only zm2's own files changed. Then run build-stage3.sh.
+# Expects the new repository in /root/rel/stage/repo and binaries in /root/rel/stage/relbin (as stage 2).
+set -e
+RF=/root/rel/rootfs; S=/root/rel/stage; L=$RF/usr/local/lib/zm2
+grep -q STAGE2_DONE /root/rel/stage2.log || { echo "stage 2 never finished"; exit 1; }
+for m in proc sys dev dev/pts; do mountpoint -q $RF/$m || mount --bind /$m $RF/$m; done
+C(){ chroot $RF /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C "$@"; }
+
+echo "== zm2 programs"
+rm -rf $RF/usr/local/share/zm2-linux; cp -r $S/repo $RF/usr/local/share/zm2-linux
+for f in $S/repo/system/bin/*; do install -m755 "$f" $L/; done
+install -m755 $S/relbin/zm2-ui $S/relbin/zm2-dsp $S/relbin/zm2-batd $S/relbin/zm2-slot $L/
+install -m644 $S/relbin/zm2-novol.so $L/
+install -m755 $S/relbin/dsee-helper $RF/opt/zm2-android/bin/
+install -m755 $S/repo/tools/zm2-shot.py $RF/usr/local/bin/zm2-shot
+mkdir -p $RF/usr/local/share/zm2-web; install -m644 $S/repo/web/zm2-web.py $S/repo/web/index.html $RF/usr/local/share/zm2-web/
+
+echo "== configuration (repository defaults)"
+find $RF/etc/zm2 -maxdepth 1 -type f -delete; cp $S/repo/system/etc/zm2/* $RF/etc/zm2/
+echo care > $RF/etc/zm2/power_mode
+cp $S/repo/system/etc/asound.conf $S/repo/system/etc/shairport-sync.conf $S/repo/system/etc/mpd.conf $S/repo/system/etc/upmpdcli.conf $S/repo/system/etc/pggb-audio-link.conf $RF/etc/
+cp $S/repo/system/etc/logind.conf.d/* $RF/etc/systemd/logind.conf.d/
+cp $S/repo/system/etc/modprobe.d/* $RF/etc/modprobe.d/
+cp $S/repo/system/etc/journald.conf.d/* $RF/etc/systemd/journald.conf.d/
+cp $S/repo/system/systemd/zm2-*.service $RF/etc/systemd/system/
+for d in $S/repo/system/systemd/*.service.d; do [ -d "$d" ] && cp -r "$d" $RF/etc/systemd/system/; done
+for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$' | grep -v '^zm2-web'); do C systemctl enable $u >/dev/null 2>&1 || echo "enable $u failed"; done
+C systemctl disable zm2-web zm2-bootanim >/dev/null 2>&1 || true
+
+echo "== scrub"
+C apt-get clean
+for f in $RF/etc/ssh/ssh_host_*; do [ -e "$f" ] && rm -f "$f"; done
+rm -rf $RF/root/.ssh
+rm -f $RF/etc/zm2/web-pin $RF/var/lib/zm2/web-tokens; : > $RF/etc/machine-id; rm -f $RF/var/lib/dbus/machine-id $RF/root/.bash_history $RF/root/.lesshst
+(umask 077; printf 'SOLOIST_API_KEY=\nSOLOIST_NAME="ZM2"\n' > $RF/etc/soloist/env)
+printf 'ctrl_interface=DIR=/run/wpa_supplicant GROUP=netdev\nupdate_config=1\n' > $RF/etc/wpa_supplicant/wpa_supplicant-wlan0.conf; chmod 600 $RF/etc/wpa_supplicant/wpa_supplicant-wlan0.conf
+find $RF/var/lib/zm2 $RF/tmp $RF/var/tmp -mindepth 1 -delete 2>/dev/null || true
+find $RF/var/log -type f -exec truncate -s 0 {} \;
+C passwd -l root >/dev/null
+for m in dev/pts dev sys proc; do umount $RF/$m; done
+du -sh $RF; echo REFRESH_DONE
