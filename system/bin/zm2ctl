@@ -99,7 +99,7 @@ quiet_apply() {
 # ---- DSP engine (zm2-dsp) ----
 DSPC=/etc/zm2/dsp.conf
 DIRECT=imxaudiocxd3778; LOOP=Loopback
-dsp_set() { touch $DSPC; grep -v "^$1=" $DSPC > $DSPC.t; echo "$1=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; true; }
+dsp_set() { touch $DSPC; grep -v "^$1=" $DSPC > $DSPC.t; echo "$1=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; true; }
 ROUTES=/etc/zm2/routes   # per source: dsp or pure. Roon picks its own output; HQPlayer and PGGB are always pure
 route_of() { r=$(sed -n "s/^$1=//p" $ROUTES 2>/dev/null); [ -n "$r" ] && echo $r || case $1 in spotify|airplay) echo dsp ;; *) echo pure ;; esac; }
 dsp_route() {   # write the ALSA aliases. alsa-lib rereads asound.conf on the next open: no restarts
@@ -117,7 +117,7 @@ eq_load() {     # AutoEQ ParametricEQ.txt -> eq= lines + preamp
   awk '/^Preamp:/ {print "preamp=" $2}
        /^Filter/ && $3=="ON" {t=($4=="LSC"||$4=="LS")?"ls":($4=="HSC"||$4=="HS")?"hs":"pk"; f=g=q=""
          for(i=5;i<=NF;i++){if($i=="Fc")f=$(i+1); if($i=="Gain")g=$(i+1); if($i=="Q")q=$(i+1)} print "eq=" t "," f "," g "," (q==""?0.707:q)}' "$1" >> $DSPC.t
-  echo "eqname=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; true
+  echo "eqname=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; true
 }
 
 
@@ -130,7 +130,7 @@ pure_off() {
   [ -f $PS/routes ] && cp $PS/routes $ROUTES; dsp_route
   echo off > /etc/zm2/quiet; sync; quiet_apply
   for u in $(cat $PS/paused 2>/dev/null); do systemctl start --no-block $u >/dev/null 2>&1; done
-  rm -rf $PS /run/zm2/pure; sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; true
+  rm -rf $PS /run/zm2/pure; sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; true
 }
 
 # safe volume: every boot, source switch and source on/off starts at 20 on the dial
@@ -218,9 +218,9 @@ case "$1 $2" in
     touch $DSPC; grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' -e '^crossfeed=' -e '^tube=' -e '^upsample=' -e '^hint_' $DSPC > $DSPC.t
     printf 'crossfeed=0\ntube=off\nupsample=1\nhint_spotify=lossless\nhint_airplay=lossless\nhint_upnp=lossless\n' >> $DSPC.t; mv $DSPC.t $DSPC
     [ -f /etc/zm2/ui1-migrated ] || { echo off > /etc/zm2/quiet; quiet_apply; printf 'spotify=dsp\nairplay=dsp\nupnp=dsp\n' > $ROUTES; dsp_route; : > /etc/zm2/ui1-migrated; }
-    sync; systemctl kill -s HUP zm2-dsp 2>/dev/null; echo ok ;;
+    sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; echo ok ;;
   "dsp eq")
-    if [ "$3" = off ]; then grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' $DSPC > $DSPC.t; mv $DSPC.t $DSPC; systemctl kill -s HUP zm2-dsp 2>/dev/null; echo ok
+    if [ "$3" = off ]; then grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' $DSPC > $DSPC.t; mv $DSPC.t $DSPC; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; echo ok
     elif [ -f "/etc/zm2/eq/$3.txt" ]; then eq_load "/etc/zm2/eq/$3.txt" "$3"; echo ok; else echo "no preset"; exit 1; fi ;;
   "dsp autoeq")   # zm2ctl dsp autoeq <headphone name>: fetch its AutoEQ profile
     shift 2; want="$*"; mkdir -p /etc/zm2/eq; R=https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results
@@ -239,7 +239,7 @@ case "$1 $2" in
     # the engine turns bit-exact at once (nothing to do = integers passed through); new streams skip it entirely
     grep -v -e '^dsee=' -e '^output=' -e '^dcpl=' -e '^dynnorm=' -e '^vinyl=' $DSPC > $DSPC.t; printf 'dsee=0\noutput=dev0\n' >> $DSPC.t; mv $DSPC.t $DSPC
     printf 'spotify=pure\nairplay=pure\nupnp=pure\n' > $ROUTES; dsp_route
-    systemctl kill -s HUP zm2-dsp 2>/dev/null
+    systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null
     echo on > /etc/zm2/quiet; sync; quiet_apply
     keep=$3; : > $PS/paused   # pause the sources not playing (only when one is playing)
     if [ -n "$keep" ] && svc_units "$keep" >/dev/null; then

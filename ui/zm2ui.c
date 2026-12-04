@@ -562,12 +562,13 @@ static lv_obj_t *sub_open(const char *title) {
 static lv_obj_t *pl_pill, *pl_dot, *pl_chain, *pl_pure;
 static int pure_on;
 /* live engine state from /run/zm2/dsp (tmpfs, cheap) */
-static int r_dsee; static char r_in_fmt[24], r_out_dev[8]; static unsigned r_in_rate, r_out_rate;
+static int r_dsee; static char r_in_fmt[24], r_out_dev[8], r_fx[64]; static unsigned r_in_rate, r_out_rate;
 static void read_dsp_run(void) {
-    char b[512]; r_dsee = 0; r_in_fmt[0] = r_out_dev[0] = 0; r_in_rate = r_out_rate = 0;
+    char b[512]; r_dsee = 0; r_in_fmt[0] = r_out_dev[0] = r_fx[0] = 0; r_in_rate = r_out_rate = 0;
     if (read_file("/run/zm2/dsp", b, sizeof b) <= 0) return;
     char *x;
     if ((x = strstr(b, "dsee_active="))) r_dsee = atoi(x + 12);
+    if (!strncmp(b, "effects=", 8) || (x = strstr(b, "\neffects="))) { char *v = !strncmp(b, "effects=", 8) ? b + 8 : x + 9; sscanf(v, "%63s", r_fx); if (!strcmp(r_fx, "-")) r_fx[0] = 0; }
     if ((x = strstr(b, "\ninput="))) sscanf(x + 7, "%23s %u", r_in_fmt, &r_in_rate);
     if ((x = strstr(b, "\noutput="))) sscanf(x + 8, "%7s %u", r_out_dev, &r_out_rate);
 }
@@ -581,7 +582,7 @@ static void fmt_q(char *b, size_t n, const char *f, unsigned r) {
     else { const char *bits = !strncmp(f, "S16", 3) ? "16" : !strncmp(f, "S24", 3) ? "24" : "32";
            if (r % 1000) snprintf(b, n, "%.1f kHz / %s bit", r / 1000.0, bits); else snprintf(b, n, "%u kHz / %s bit", r / 1000, bits); }
 }
-static int enhanced(const state_t *t) { return t->open && ((g_dsp_active && r_dsee) || t->open == 2); }
+static int enhanced(const state_t *t) { return t->open && ((g_dsp_active && (r_dsee || r_fx[0])) || t->open == 2); }
 static void source_fmt(const state_t *t, char *b, size_t n) {   /* what the source sends */
     if (g_dsp_active && r_in_rate) fmt_q(b, n, r_in_fmt, r_in_rate); else fmt_q(b, n, t->fmt, t->rate);
 }
@@ -590,7 +591,8 @@ static void pill_update(const state_t *t) {
     char f[48]; int en = enhanced(t);
     if (!t->open) { lv_label_set_text(lv_obj_get_child(pl_pill, 1), t->source[0] ? "Paused" : "Nothing playing"); lv_label_set_text(pl_chain, ""); lv_obj_set_style_bg_color(pl_dot, T.dim, 0); return; }
     source_fmt(t, f, sizeof f); lv_label_set_text(lv_obj_get_child(pl_pill, 1), f);
-    lv_label_set_text(pl_chain, en ? (g_dsp_active && r_dsee ? "DSEE Ultimate" : "DSD Remastering") : "Bit-perfect");
+    lv_label_set_text(pl_chain, !en ? "Bit-perfect" : g_dsp_active && r_dsee && r_fx[0] ? "DSEE + Sony effects" : g_dsp_active && r_dsee ? "DSEE Ultimate"
+        : g_dsp_active && r_fx[0] ? "Sony effects" : "DSD Remastering");
     lv_color_t c = en ? T.accent : T.good; lv_obj_set_style_text_color(pl_chain, c, 0); lv_obj_set_style_bg_color(pl_dot, c, 0);
 }
 static void pure_style(void) {
@@ -657,9 +659,14 @@ static void sp_fill(void) {
     if (!t.open) {
         sp_stage(st, "Nothing playing", "", "No processing runs while idle. Volume is set in the amplifier.", T.dim, 1, 1);
     } else {
-        const char *name[6], *note_[6]; char fm[6][48]; lv_color_t col[6]; int n = 0;
+        const char *name[9], *note_[9]; char fm[9][48]; lv_color_t col[9]; int n = 0;
         source_fmt(&t, fm[n], sizeof fm[0]); name[n] = t.source[0] ? t.source : "Source"; note_[n] = src_note(t.source); col[n++] = T.good;
         if (g_dsp_active && r_dsee) { rate_q(fm[n], sizeof fm[0], r_out_rate ? r_out_rate : t.rate); name[n] = "DSEE Ultimate"; note_[n] = "Sony, set for lossless music"; col[n++] = T.accent; }
+        if (g_dsp_active && strstr(r_fx, "dcpl=")) { char *v = strstr(r_fx, "dcpl=") + 5; snprintf(fm[n], sizeof fm[0], "Type %c, %s", v[0] == 'b' ? 'B' : 'A', !strncmp(v + 2, "low", 3) ? "Low" : !strncmp(v + 2, "high", 4) ? "High" : "Standard");
+            name[n] = "DC Phase Linearizer"; note_[n] = "Analogue-style bass phase"; col[n++] = T.accent; }
+        if (g_dsp_active && strstr(r_fx, "dyn=")) { fm[n][0] = 0; name[n] = "Dynamic Normalizer"; note_[n] = "Evens out loudness"; col[n++] = T.accent; }
+        if (g_dsp_active && strstr(r_fx, "vinyl=")) { int v = atoi(strstr(r_fx, "vinyl=") + 6); static const char *vn[5] = {"", "Standard", "Arm resonance", "Turntable resonance", "Surface noise"};
+            snprintf(fm[n], sizeof fm[0], "%s", v >= 1 && v <= 4 ? vn[v] : ""); name[n] = "Vinyl Processor"; note_[n] = "Record player character"; col[n++] = T.accent; }
         if (t.open == 2) { snprintf(fm[n], sizeof fm[0], "DSD 11.2 MHz"); name[n] = "DSD Remastering"; note_[n] = "Sony's chip turns PCM into DSD"; col[n++] = T.accent; }
         fmt_q(fm[n], sizeof fm[0], t.fmt, t.rate); name[n] = "S-Master HX"; note_[n] = en ? "Direct, no resampling" : "Bit-perfect, no processing"; col[n++] = T.good;
         snprintf(fm[n], sizeof fm[0], "Volume %d", vol); name[n] = !strcmp(t.jack, "4.4") ? "4.4 mm balanced" : !strcmp(t.jack, "3.5") ? "3.5 mm" : "Headphone out";
@@ -674,7 +681,7 @@ static void sp_fill(void) {
     lv_obj_t *hl = box(sp_body, W - 88, LV_SIZE_CONTENT, T.panel, 0); lv_obj_set_style_radius(hl, 0, 0); lv_obj_set_style_pad_ver(hl, 18, 0);
     lv_obj_set_style_border_side(hl, LV_BORDER_SIDE_TOP, 0); lv_obj_set_style_border_width(hl, 1, 0); lv_obj_set_style_border_color(hl, T.line, 0);
     char h[200], ex[64]; int dm = (int)(dmax * 10 + 0.5);
-    if (pure_on) snprintf(ex, sizeof ex, "Audio core isolated"); else if (r_dsee) snprintf(ex, sizeof ex, "DSEE %d.%d ms per block", dm / 10, dm % 10); else snprintf(ex, sizeof ex, "Input errors %ld", ce);
+    if (pure_on) snprintf(ex, sizeof ex, "Audio core isolated"); else if (r_dsee || r_fx[0]) snprintf(ex, sizeof ex, "Sony DSP %d.%d ms per block", dm / 10, dm % 10); else snprintf(ex, sizeof ex, "Input errors %ld", ce);
     snprintf(h, sizeof h, "Dropouts %ld     Clipping %ld     %s     High gain %s", xr, cl, ex, ctl_get("headphone smaster btl gain mode", 1) == 1 ? "on" : "off");
     lv_obj_t *hlb = label(hl, &FM20, (xr || cl || ce) ? T.warn : T.dim, h); lv_obj_set_width(hlb, LV_PCT(100)); lv_label_set_long_mode(hlb, LV_LABEL_LONG_WRAP);
     lv_obj_t *lg = box(sp_body, W - 88, 50, T.panel, 0); lv_obj_set_style_radius(lg, 0, 0); lv_obj_set_flex_flow(lg, LV_FLEX_FLOW_ROW);

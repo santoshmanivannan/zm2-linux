@@ -90,6 +90,7 @@ def sony(conf, dspst):
     return {"pure": pure, "dsee": conf.get("dsee", "1") == "1", "dcpl": conf.get("dcpl", "off"), "dynnorm": conf.get("dynnorm", "0") == "1",
             "vinyl": conf.get("vinyl", "off"), "dsd": conf.get("output", "dev0") == "dev3",
             "running": dspst.get("state") == "running", "dsee_active": dspst.get("dsee_active") == "1",
+            "effects": "" if dspst.get("effects", "-") == "-" else dspst.get("effects", ""),
             "input": dspst.get("input", ""), "outdev": dspst.get("output", ""), "stats": kv(rd("/run/zm2/dsp-stats").replace(" ", "\n"))}
 
 def state():

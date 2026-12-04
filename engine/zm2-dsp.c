@@ -34,7 +34,8 @@
 #define TAPS 96                  /* polyphase taps per phase */
 
 static volatile sig_atomic_t reload = 1, quit;
-static void on_hup(int s) { (void)s; reload = 1; }
+static volatile sig_atomic_t user_reload;
+static void on_hup(int s) { (void)s; reload = 1; user_reload = 1; }   /* settings changed */
 static void on_term(int s) { (void)s; quit = 1; }
 
 /* ---------------- config ---------------- */
@@ -47,6 +48,7 @@ typedef struct {
     int tube;                    /* 0 off, 1 warm, 2 triode, 3 pentode */
     int dsee, dsee_mult, dsee_drx;
     int hint[4];                 /* per source (spotify, airplay, upnp, other): 0 lossless, 1 lossy/unknown, 2 AAC, 3 MP3 */
+    char dcpl[8]; int dynnorm, vinyl;   /* Sony's DC Phase Linearizer (a_low..b_high or ""), Dynamic Normalizer, Vinyl preset 1..4 */
     double headroom_db;          /* attenuation applied after DSEE so its added peaks never clip (default 3 dB) */         /* Sony DSEE Ultimate through the Android sandbox helper; mult 2 or 4 */
 } conf_t;
 static conf_t C;
@@ -65,6 +67,9 @@ static void conf_load(void) {
         else if (!strncmp(l, "hint_", 5)) { int k = !strcmp(l + 5, "spotify") ? 0 : !strcmp(l + 5, "airplay") ? 1 : !strcmp(l + 5, "upnp") ? 2 : 3;
             c.hint[k] = !strcmp(v, "lossy") ? 1 : !strcmp(v, "aac") ? 2 : !strcmp(v, "mp3") ? 3 : !strcmp(v, "fun") ? 4 : 0; }
         else if (!strcmp(l, "dsee_drx")) c.dsee_drx = atoi(v) != 0;
+        else if (!strcmp(l, "dcpl")) { static const char *ok[6] = {"a_low", "a_std", "a_high", "b_low", "b_std", "b_high"}; c.dcpl[0] = 0; for (int i = 0; i < 6; i++) if (!strcmp(v, ok[i])) snprintf(c.dcpl, sizeof c.dcpl, "%s", v); }
+        else if (!strcmp(l, "dynnorm")) c.dynnorm = atoi(v) != 0;
+        else if (!strcmp(l, "vinyl")) c.vinyl = !strcmp(v, "standard") ? 1 : !strcmp(v, "arm") ? 2 : !strcmp(v, "turntable") ? 3 : !strcmp(v, "surface") ? 4 : 0;
         else if (!strcmp(l, "dsee_mult")) c.dsee_mult = atoi(v) == 2 ? 2 : 4;
         else if (!strcmp(l, "tube")) c.tube = !strcmp(v, "warm") ? 1 : !strcmp(v, "triode") ? 2 : !strcmp(v, "pentode") ? 3 : 0;
     } fclose(f); }
@@ -122,8 +127,16 @@ static void dsp_setup(unsigned in_rate) {
     static const double h2[4] = {0, 0.010, 0.025, 0.006}, h3[4] = {0, 0.002, 0.004, 0.015};
     tb_a2 = h2[C.tube]; tb_a3 = h3[C.tube]; tb_dc[0] = tb_dc[1] = 0; tb_pole = exp(-2 * M_PI * 5.0 / (in_rate * L));
 }
-static int g_dsee, g_kind;
-static int dsp_neutral(void) { return !g_dsee && C.preamp_db == 0 && C.neq == 0 && !C.crossfeed && !C.widen && L == 1 && !C.tube; }
+static int g_dsee, g_kind, g_helper, g_fx;   /* g_dsee: DSEE running; g_helper: the Sony helper is in the path (DSEE and/or effects) */
+static int fx_wanted(void) { return C.dcpl[0] || C.dynnorm || C.vinyl; }
+static void fx_spec(char *b, size_t n) {
+    size_t o = 0; b[0] = 0;
+    if (C.dcpl[0]) o += snprintf(b + o, n - o, "dcpl=%s,", C.dcpl);
+    if (C.dynnorm && o < n) o += snprintf(b + o, n - o, "dyn=1,");
+    if (C.vinyl && o < n) o += snprintf(b + o, n - o, "vinyl=%d,", C.vinyl);
+    if (o && o < n) b[o - 1] = 0;
+}
+static int dsp_neutral(void) { return !g_helper && C.preamp_db == 0 && C.neq == 0 && !C.crossfeed && !C.widen && L == 1 && !C.tube; }
 
 /* in: n frames stereo double (full scale +-1). out: n*L frames */
 __attribute__((optimize("fast-math")))   /* lets the filter loops vectorise (summation order only) */
@@ -205,6 +218,8 @@ static int open_pcm(snd_pcm_t **h, const char *dev, snd_pcm_stream_t st, snd_pcm
 }
 static void status(const char *state, snd_pcm_format_t f, unsigned in, unsigned out, long shift) {
     FILE *s = fopen(STATUS ".tmp", "w"); if (!s) return;
+    char fx[64] = "-"; if (g_fx) fx_spec(fx, sizeof fx);
+    fprintf(s, "effects=%s\n", fx);
     fprintf(s, "state=%s\ndsee_active=%d\nkind=%d\ninput=%s %u\noutput=%s %u\nneutral=%d\nshift=%ld\n", state, g_dsee, g_kind, f == SND_PCM_FORMAT_UNKNOWN ? "-" : snd_pcm_format_name(f), in, C.output3 ? "dev3" : "dev0", out, dsp_neutral(), shift);
     fclose(s); rename(STATUS ".tmp", STATUS);
 }
@@ -252,7 +267,7 @@ static void dsee_stop(void) {
     if (dsee_w >= 0) close(dsee_w); if (dsee_r >= 0) close(dsee_r); dsee_w = dsee_r = -1;
     if (dsee_pid > 0) { kill(dsee_pid, SIGTERM); waitpid(dsee_pid, NULL, 0); dsee_pid = 0; }
 }
-static int dsee_start(unsigned rate, int mult, int hint) {
+static int dsee_start(unsigned rate, int mult, int hint, int dsx) {   /* dsx 0: no DSEE, mult 1, only the effects */
     int a[2], b[2]; if (pipe(a) < 0) return -1; if (pipe(b) < 0) { close(a[0]); close(a[1]); return -1; }
     pid_t p = fork(); if (p < 0) return -1;
     if (p == 0) {
@@ -265,7 +280,8 @@ static int dsee_start(unsigned rate, int mult, int hint) {
         else if (hint == 2) { dr = "/vendor/etc/DrangeparaAAC256.bin"; dcode = "2"; xc = "3"; xk = "256"; }
         else if (hint == 3) { dr = "/vendor/etc/DrangeparaMP3_192.bin"; dcode = "3"; dbps = "320000"; xc = "2"; xk = "320"; }
         if (!C.dsee_drx) dr = "-";
-        execl("/root/android/run-android", "run-android", "dsee-helper", r, m, "/vendor/etc/DseeAi_ICX1295.bin", "/vendor/etc/DseeAi_ICX1295.dcfg", dr, dcode, dbps, "16", xc, xk, (char *)NULL);
+        char fx[64]; fx_spec(fx, sizeof fx);
+        execl("/root/android/run-android", "run-android", "dsee-helper", r, m, dsx ? "/vendor/etc/DseeAi_ICX1295.bin" : "-", dsx ? "/vendor/etc/DseeAi_ICX1295.dcfg" : "-", dr, dcode, dbps, "16", xc, xk, fx, (char *)NULL);
         _exit(127);
     }
     close(a[0]); close(b[1]); dsee_pid = p; dsee_w = a[1]; dsee_r = b[0];
@@ -316,13 +332,16 @@ int main(void) {
         if (reload) { reload = 0; conf_load(); }
         snd_pcm_format_t f; unsigned rate = 0, ch = 0;
         if (!src_params(&f, &rate, &ch)) { status("idle", SND_PCM_FORMAT_UNKNOWN, 0, 0, 0); events_wait(5000); continue; }
-        static int dsee_failed; int M = 1; g_dsee = 0; int kind = src_kind(); g_kind = kind;
+        static int dsee_failed; if (user_reload) { user_reload = 0; dsee_failed = 0; }   /* new settings: give the helper another chance */
+        int M = 1; g_dsee = g_helper = g_fx = 0; int kind = src_kind(); g_kind = kind;
         /* Sony's rule: DSEE only on 44.1/48 kHz. "fun" (hint 4): the strong lossy tuning at any rate up to 192 kHz
          * (the library accepts 88.2/96 -> 2x and 176.4/192 -> 1x; Sony's own app never does this). */
         int dm = (rate == 44100 || rate == 48000) ? C.dsee_mult : 0;
         if (C.hint[kind] == 4 && !dm) dm = (rate == 88200 || rate == 96000) ? 2 : (rate == 176400 || rate == 192000) ? 1 : 0;
         if (C.dsee && !dsee_failed && dm) {
-            if (dsee_start(rate, dm, C.hint[kind]) == 0) { M = dm; g_dsee = 1; } else dsee_failed = 1;   /* fall back to the plain path */
+            if (dsee_start(rate, dm, C.hint[kind], 1) == 0) { M = dm; g_dsee = g_helper = 1; g_fx = fx_wanted(); } else dsee_failed = 1;   /* fall back to the plain path */
+        } else if (fx_wanted() && !dsee_failed) {   /* no DSEE at this rate (or it's off): the helper runs just the effects */
+            if (dsee_start(rate, 1, C.hint[kind], 0) == 0) { g_helper = g_fx = 1; } else dsee_failed = 1;
         }
         unsigned erate = rate * M;                 /* rate the rest of the chain runs at */
         dsp_setup(erate); unsigned orate = erate * L;
@@ -339,7 +358,7 @@ int main(void) {
         /* look-ahead ring in output frames */
         int D = (int)((long)orate * DELAY_MS / 1000 / OP + 1) * OP, RN = D + OP; double *ring = calloc((size_t)RN * 2, sizeof(double)); int rw = D, rr = 0;   /* starts D frames of silence ahead */
         int F = orate * FADE_MS / 1000, fadein = -1, prev_quiet = 1, silent_n = 0, gone = 0, rderr = 0;
-        double hg = g_dsee ? pow(10, -C.headroom_db / 20) : 1;   /* plain gain, no limiter: dynamics untouched */
+        double hg = g_helper ? pow(10, -C.headroom_db / 20) : 1;   /* plain gain, no limiter: dynamics untouched */
         long shift = 100000; double integ = 0, fill_avg = -1; int chk = 0; rate_shift(shift);
         memset(ob, 0, OP * 2 * 4); for (long lead = 0; lead + OP <= target; lead += OP) snd_pcm_writei(out, ob, OP);   /* silence lead up to the target fill */
         snd_pcm_start(cap);     /* capture must be running before we wait on it (wait alone never starts it) */
@@ -359,7 +378,7 @@ int main(void) {
                 rderr = 0; n = r; to_double(ib, f, n * 2, d);
             } else { n = PER; memset(d, 0, PER * 2 * sizeof(double)); }
             int silent = sum_silent(d, n * 2);
-            if (g_dsee) {
+            if (g_helper) {
                 if (stopping) memset(d, 0, (size_t)n * M * 2 * sizeof(double));
                 else if (({ struct timespec t0, t1; clock_gettime(CLOCK_MONOTONIC, &t0); int rc = dsee_block(d, n, M, df); clock_gettime(CLOCK_MONOTONIC, &t1); double ms = (t1.tv_sec - t0.tv_sec) * 1e3 + (t1.tv_nsec - t0.tv_nsec) / 1e6; if (ms > st_dsee_ms) st_dsee_ms = ms; rc; }) < 0) { dsee_failed = 1; reload = 1; memset(d, 0, (size_t)n * M * 2 * sizeof(double)); }   /* helper died: reopen without it */
                 n *= M;
@@ -401,10 +420,10 @@ int main(void) {
             if (++chk % 4 == 0) { snd_pcm_format_t f2; unsigned r2 = 0, c2 = 0;
                 if (!src_params(&f2, &r2, &c2)) { gone += 4; if ((long)gone * PER * 1000 / rate > LINGER_MS) { stopping = D / OP + 1; } }
                 else if (f2 != f || r2 != rate) { stopping = D / OP + 1; }
-                else { gone = 0; if (g_dsee && src_kind() != kind) stopping = D / OP + 1;   /* another source took over: restart with its DSEE tuning */
+                else { gone = 0; if (g_helper && src_kind() != kind) stopping = D / OP + 1;   /* another source took over: restart with its DSEE tuning */
                        else if (silent_n * PER > (int)rate * 60) break; } }   /* a minute of silence: release the DAC */
         }
-        snd_pcm_drain(out); snd_pcm_close(out); snd_pcm_close(cap); free(ib); free(d); free(df); free(o); free(ob); free(ring); rate_shift(100000); dsee_stop(); g_dsee = 0;
+        snd_pcm_drain(out); snd_pcm_close(out); snd_pcm_close(cap); free(ib); free(d); free(df); free(o); free(ob); free(ring); rate_shift(100000); dsee_stop(); g_dsee = g_helper = g_fx = 0;
     }
     return 0;
 }

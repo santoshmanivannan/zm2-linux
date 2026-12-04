@@ -28,3 +28,20 @@ modified, reimplemented or redistributed.
 ## Observed behaviour
 - Codec "unknown" behaves like MP3 192 (strong rebuild from about 15 kHz). Lossless is gentle.
 - Processing time on one Cortex-A53 core at 1.2 GHz: about 6 ms per 23 ms block at 4x, 44.1 kHz in.
+
+## The other Sony effects (DC Phase Linearizer, Dynamic Normalizer, Vinyl Processor)
+
+Found by calling the library's exported entry points and watching return codes and output, no disassembly:
+
+| Effect | Work areas | Parameter block | Frames per call |
+|---|---|---|---|
+| `DPFDCPhaseLinearizer` | >= 0x80, second exactly 0x400 | 4 ints: fs, strength (0..4), variant, 0 | <= 512 |
+| `DPFDYN_NORM` | small | 3 ints: fs, mode (0/1), max frames per call | <= 512 |
+| `Vinyl` | >= 49968 and >= 81920 | one row of the player's `/vendor/etc/vinylcoeff.csv`, 1042 32-bit fields in column order (`f_*` float, the rest integer) | <= 1024 |
+
+Vinyl's rows 1 to 4 have the enable flags of Sony's four menu options (standard, arm resonance, turntable
+resonance, surface noise); row 0 is all off. Vinyl prints its init log to stdout, so the helper moves its audio
+output to a private descriptor. All three accept 44.1 to 192 kHz; the helper runs them after DSEE at the output
+rate, or on their own when DSEE is off or the rate is above 48 kHz. The DC Phase Linearizer and Dynamic Normalizer
+settings were chosen by measurement (Low/Standard/High = strength 1/2/3, Type A/B = variant 0/1, normalizer mode 1),
+not taken from Sony's player.

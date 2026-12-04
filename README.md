@@ -43,7 +43,7 @@ It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPl
 | DSP path | Spotify, AirPlay and UPnP go through a small engine that runs Sony's own sound settings. With every setting off it passes the samples through untouched |
 | DSEE Ultimate | Sony's own library, both stages (dynamic range and high-frequency restoration), set up the way Sony's player sets it up |
 | DSD | Native DSD (not DoP), plus DSD Remaster through the ZM2's FPGA |
-| Sony sound settings | DSEE Ultimate and DSD Remastering work today. DC Phase Linearizer, Dynamic Normalizer and Vinyl Processor are in the UI with Sony's options and are saved, but the engine does not apply them yet |
+| Sony sound settings | DSEE Ultimate, DC Phase Linearizer, Dynamic Normalizer, Vinyl Processor and DSD Remastering, all through Sony's own library or chip. Vinyl uses Sony's four presets from the player; DC Phase Linearizer and Dynamic Normalizer are set up by testing, not copied from Sony's player, so their levels may differ a little from Android |
 | Pure Play | One switch on the Now playing screen: Sony effects off, every source bit-perfect, quiet CPU mode, other sources paused, screen off after 10 s. Power mode and the charge light are left as they are |
 | Power | Battery, Care (stops charging at 76%, the default) and Direct DC, with optional automatic top-up and a battery statistics page |
 | UI | Touch UI built for the 720x1280 screen. Four tabs: Now playing (art first, on-screen volume, a format pill that opens the signal path and engine health), Sound, Sources, Settings |

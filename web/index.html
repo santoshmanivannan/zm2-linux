@@ -332,7 +332,9 @@ function chain(s){
   const k=x=>x?(x/1000)+' kHz':'';
   let proc=['Processing','Waiting',''],pk='';
   if(!idle){
-    if(n.chip.startsWith('DSEE')){pk='proc';proc[1]='DSEE Ultimate';proc[2]=outRate?k(outRate)+' out':''}
+    const fx=(p.effects||'').split(',').filter(Boolean).map(e=>({dcpl:'DC Phase Linearizer',dyn:'Dynamic Normalizer',vinyl:'Vinyl Processor'})[e.split('=')[0]]).filter(Boolean).join(', ');
+    if(n.chip.startsWith('DSEE')){pk='proc';proc[1]=fx?'DSEE Ultimate + Sony effects':'DSEE Ultimate';proc[2]=[outRate?k(outRate)+' out':'',fx].filter(Boolean).join(', ')}
+    else if(n.chip.startsWith('DSP')&&fx){pk='proc';proc[1]='Sony effects';proc[2]=fx}
     else if(n.chip.startsWith('DSP')){pk='pure';proc[1]='Bit-perfect';proc[2]=p.pure?'Pure Play':'Nothing changes the signal'}
     else if(n.chip==='DSD REMASTER'){pk='proc';proc[1]='DSD Remastering';proc[2]='DSD 11.2 MHz'}
     else{pk='pure';proc[1]=n.chip==='DIRECT'?'Direct':'Bit-perfect';proc[2]='Nothing changes the signal'}}
