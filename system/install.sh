@@ -38,6 +38,7 @@ cp -r system/systemd/* /etc/systemd/system/
 systemctl daemon-reload
 for u in system/systemd/zm2-*.service; do case "$u" in *zm2-web*) continue ;; esac; systemctl enable "$(basename $u)" || true; done   # web control stays off until switched on in Settings
 systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon wpa_supplicant@wlan0 || true
+systemctl mask systemd-backlight@backlight:pwm_backlight.service || true   # the player app owns the brightness; this only dimmed the boot animation
 /usr/local/lib/zm2/zm2ctl dsp migrate >/dev/null 2>&1 || true   # player app 1.0: Sony's DSEE setup, old engine extras neutral
 
 cat <<'M'

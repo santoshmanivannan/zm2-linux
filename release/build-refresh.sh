@@ -28,6 +28,7 @@ cp $S/repo/system/systemd/zm2-*.service $RF/etc/systemd/system/
 for d in $S/repo/system/systemd/*.service.d; do [ -d "$d" ] && cp -r "$d" $RF/etc/systemd/system/; done
 for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$' | grep -v '^zm2-web'); do C systemctl enable $u >/dev/null 2>&1 || echo "enable $u failed"; done
 C systemctl disable zm2-web zm2-bootanim >/dev/null 2>&1 || true
+C systemctl mask systemd-backlight@backlight:pwm_backlight.service >/dev/null 2>&1 || true
 
 echo "== scrub"
 C apt-get clean

@@ -19,12 +19,22 @@
 #define STOP "/run/zm2-ui-started"
 static volatile int stop_sig;
 static void on_sig(int s) { (void)s; stop_sig = 1; }
-static int stop_requested(void) { struct stat st; return stop_sig || stat(STOP, &st) == 0; }
 static uint64_t now_us(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000000ULL + t.tv_nsec / 1000; }
+static uint64_t t_start;
+/* the UI asks us to stop as soon as it starts; play at least MIN_US first so the animation is actually seen */
+#define MIN_US 4000000ULL
+static int stop_requested(void) { struct stat st; return stop_sig || (now_us() - t_start >= MIN_US && stat(STOP, &st) == 0); }
+/* the backlight is still off (or at the user's night level) this early: light it for the animation;
+ * the UI sets the user's brightness when it takes over */
+static void backlight_on(void) {
+    const char *bl = "/sys/class/backlight/pwm_backlight"; char p[96]; int fd;
+    snprintf(p, sizeof p, "%s/brightness", bl); if ((fd = open(p, O_WRONLY)) >= 0) { if (write(fd, "90", 2) < 0) {} close(fd); }
+    snprintf(p, sizeof p, "%s/bl_power", bl); if ((fd = open(p, O_WRONLY)) >= 0) { if (write(fd, "0", 1) < 0) {} close(fd); }
+}
 
 int main(int argc, char **argv) {
     const char *pack = argc > 1 ? argv[1] : "/usr/share/zm2/bootanim.pack";
-    signal(SIGTERM, on_sig); signal(SIGINT, on_sig);
+    t_start = now_us(); signal(SIGTERM, on_sig); signal(SIGINT, on_sig);
     FILE *f = fopen(pack, "rb"); if (!f) return 1;
     fseek(f, 0, SEEK_END); long n = ftell(f); fseek(f, 0, SEEK_SET);
     uint8_t *d = malloc(n); if (!d || fread(d, 1, n, f) != (size_t)n) return 1; fclose(f);
@@ -40,6 +50,7 @@ int main(int argc, char **argv) {
     ioctl(fb, FBIOGET_VSCREENINFO, &v); ioctl(fb, FBIOGET_FSCREENINFO, &x);
     uint8_t *mem = mmap(NULL, x.smem_len, PROT_READ | PROT_WRITE, MAP_SHARED, fb, 0); if (mem == MAP_FAILED) return 1;
     memset(mem, 0, x.line_length * v.yres);
+    backlight_on();
     uint16_t *buf = malloc(cw * ch * 2);
     uint64_t period = 1000000 / (fps ? fps : 30), start = now_us(), t = now_us();
 
@@ -60,7 +71,7 @@ int main(int argc, char **argv) {
                 t += period; uint64_t nw = now_us(); if (t > nw) usleep(t - nw); else t = nw;
             }
             if (pause) usleep(pause * period);
-            if (stop_sig) goto out;
+            if (stop_sig && now_us() - t_start >= MIN_US) goto out;
         }
         base += nf;
     }
