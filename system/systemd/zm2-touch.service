@@ -1,6 +1,10 @@
 [Unit]
 Description=ZM2 touchscreen (Sony cyttsp5 driver, no firmware loader)
-After=sysinit.target
+# started early, without waiting for the rest of system init: the UI needs only the root filesystem and the touch driver
+DefaultDependencies=no
+After=local-fs.target systemd-udevd.service
+Conflicts=shutdown.target
+Before=shutdown.target
 [Service]
 Type=oneshot
 RemainAfterExit=yes

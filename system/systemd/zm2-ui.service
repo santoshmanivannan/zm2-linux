@@ -1,7 +1,10 @@
 [Unit]
 Description=ZM2 on-screen UI
-After=zm2-touch.service
-Conflicts=getty@tty1.service
+DefaultDependencies=no
+After=local-fs.target zm2-touch.service
+Wants=zm2-touch.service
+Conflicts=getty@tty1.service shutdown.target
+Before=shutdown.target
 [Service]
 ExecStartPre=-/bin/sh -c 'for v in /sys/class/vtconsole/vtcon*/bind; do grep -q "frame buffer" $(dirname $v)/name && echo 0 > $v; done; echo 0 > /sys/class/graphics/fbcon/cursor_blink'
 ExecStart=/usr/local/lib/zm2/zm2-ui

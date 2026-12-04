@@ -76,7 +76,7 @@ for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$' | grep -v '^
 C systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon ssh nqptp shairport-sync wpa_supplicant@wlan0 >/dev/null 2>&1 || true
 C systemctl disable mpd upmpdcli zm2-bootanim >/dev/null 2>&1 || true   # boot animation needs the player's own animation file
 C systemctl set-default multi-user.target >/dev/null
-C systemctl mask systemd-backlight@backlight:pwm_backlight.service >/dev/null 2>&1 || true
+C systemctl mask systemd-backlight@backlight:pwm_backlight.service systemd-binfmt.service >/dev/null 2>&1 || true
 ln -sf /run/systemd/resolve/stub-resolv.conf $RF/etc/resolv.conf
 
 echo "== scrub"
