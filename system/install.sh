@@ -1,7 +1,7 @@
 #!/bin/sh
 # Install the zm2 system onto a Debian bookworm arm64 root (run as root on the player, or in a chroot of the card).
 # Expects the repo at the current directory and these already built (see each directory's README):
-#   ui/zm2-ui  ui/zm2-bootanim  engine/zm2-dsp  system/zm2-batd  system/zm2-slot  system/zm2-novol.so
+#   ui/zm2-ui  ui/zm2-bootanim  engine/zm2-dsp  system/zm2-batd  system/zm2-slot  system/zm2-novol.so  system/zm2-dacwake.so
 #   modules: wlan.ko, touch/*.ko, snd-aloop.ko for your kernel build
 # NOTE: assembled from a working, hand-built player; not yet tested on a clean card. Read it first.
 set -e
@@ -19,6 +19,7 @@ install -d $L $L/kmods
 for f in system/bin/*; do install -m755 "$f" $L/; done
 for f in ui/zm2-ui ui/zm2-bootanim engine/zm2-dsp system/zm2-batd system/zm2-slot; do [ -f "$f" ] && install -m755 "$f" $L/ || echo "missing $f (build it first)"; done
 [ -f system/zm2-novol.so ] && install -m644 system/zm2-novol.so $L/
+[ -f system/zm2-dacwake.so ] && install -m644 system/zm2-dacwake.so $L/
 install -m755 tools/zm2-shot.py /usr/local/bin/zm2-shot
 install -d /usr/local/share/zm2-web; install -m644 web/zm2-web.py web/index.html /usr/local/share/zm2-web/
 ln -sf $L/zm2ctl /usr/local/bin/zm2ctl; ln -sf $L/zm2-wifi /usr/local/bin/zm2-wifi; ln -sf $L/zm2-android /usr/local/bin/zm2-android

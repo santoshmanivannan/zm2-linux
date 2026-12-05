@@ -97,6 +97,7 @@ Bit-perfect behaviour was checked on the player with a read-only ALSA probe (`to
 |---|---|
 | Battery | Normal charging |
 | Care (default) | Charging stops at 76% and USB runs the player from there; it charges again once the battery falls to 50%. Sony's lower charge voltage stays on as a backstop. The levels are in `/etc/zm2/care_limit` and `/etc/zm2/care_resume` |
+| DAC standby | With nothing playing for 15 s, the output stage is muted and switched off; it wakes in about 0.3 s before the next note. Never in Direct DC. Set the delay with `zm2ctl dac set N` (0 = never) |
 | Direct DC | With USB power connected, charging stops and USB runs the player; the battery stays connected as a backup |
 
 Direct DC auto top-up (default `40 60 15` in `/etc/zm2/topup`): below 40% while idle, charge to 60% and return to Direct DC; below 15%, charge even while playing.

@@ -185,6 +185,19 @@ case "$1 $2" in
   "power set") case "$3" in battery|care|directdc) echo "$3" > /etc/zm2/power_mode; power_apply; echo ok ;; *) exit 2 ;; esac ;;
   "power restore") power_apply ;;
 
+  "dac get") echo "standby=$([ -e /run/zm2/dac-standby ] && echo on || echo off) after=$(cat /etc/zm2/dac_standby 2>/dev/null || echo 15)" ;;
+  "dac wake") exec 8>/run/zm2/dac.lock; flock 8
+    if [ -e /run/zm2/dac-standby ]; then
+      amixer -q -c0 cset name='output device' headphone
+      a=$(sed -n 1p /run/zm2/audio-state 2>/dev/null); [ -n "$a" ] && amixer -q -c0 cset name='headphone amp' "$a"
+      amixer -q -c0 cset name='analog playback mute' off; rm -f /run/zm2/dac-standby; echo "zm2-audio: DAC awake" > /dev/kmsg
+    fi; echo ok ;;
+  "dac standby") exec 8>/run/zm2/dac.lock; flock 8
+    if [ ! -e /run/zm2/dac-standby ]; then
+      amixer -q -c0 cset name='analog playback mute' on; amixer -q -c0 cset name='output device' off
+      : > /run/zm2/dac-standby; echo "zm2-audio: DAC standby" > /dev/kmsg
+    fi; echo ok ;;
+  "dac set") case "$3" in 0|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) echo $3 > /etc/zm2/dac_standby; sync; echo ok ;; *) exit 2 ;; esac ;;
   "gain set") case "$3" in on) g=1 ;; off) g=0 ;; *) exit 2 ;; esac   # high gain: both outputs, remembered by the player app
     amixer -q -c0 cset name='headphone smaster btl gain mode' $g && amixer -q -c0 cset name='headphone smaster se gain mode' $g; echo $g > /etc/zm2/high_gain; sync; echo ok ;;
   "led get") cat /etc/zm2/led 2>/dev/null || echo auto ;;

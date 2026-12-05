@@ -204,6 +204,9 @@ static int src_params(snd_pcm_format_t *fmt, unsigned *rate, unsigned *ch) {
 }
 static snd_pcm_uframes_t g_last_buf;   /* buffer size the last open_pcm really got */
 static int open_pcm(snd_pcm_t **h, const char *dev, snd_pcm_stream_t st, snd_pcm_format_t f, unsigned rate, snd_pcm_uframes_t per, int nper) {
+    /* DAC in idle standby: wake it first (about 0.4 s), so the first note isn't lost */
+    if (st == SND_PCM_STREAM_PLAYBACK && !strncmp(dev, "hw:0", 4) && access("/run/zm2/dac-standby", F_OK) == 0)
+        if (system("/usr/local/lib/zm2/zm2ctl dac wake >/dev/null 2>&1")) {}
     if (snd_pcm_open(h, dev, st, 0) < 0) return -1;
     snd_pcm_hw_params_t *hw; snd_pcm_hw_params_alloca(&hw); snd_pcm_hw_params_any(*h, hw);
     snd_pcm_hw_params_set_access(*h, hw, SND_PCM_ACCESS_RW_INTERLEAVED); snd_pcm_hw_params_set_format(*h, hw, f);

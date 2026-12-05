@@ -45,20 +45,39 @@ owner(){     # O = name of the program holding the DAC (looks through the DSP en
   return 1; }
 jackstate(){ J=""; local f s; for f in /sys/class/extcon/extcon*/state; do IFS= read -r -d '' s < $f 2>/dev/null; J="$J|$s"; done; }
 
+# DAC idle standby: with nothing playing for /etc/zm2/dac_standby seconds (default 15, 0 = never), mute and
+# switch the output stage off. Never in Direct DC mode. Anything opening the DAC or the loopback wakes it again
+# (the DSP engine wakes it itself before it opens the DAC, so nothing is cut). Checked every 0.1 s while asleep.
+busy(){ local f s
+  for f in /proc/asound/card0/pcm0p/sub0/status /proc/asound/card0/pcm1p/sub0/status /proc/asound/card0/pcm2p/sub0/status \
+           /proc/asound/card0/pcm3p/sub0/status /proc/asound/Loopback/pcm0p/sub0/status /proc/asound/Loopback/pcm1p/sub0/status; do
+    IFS= read -r s < $f 2>/dev/null; [ -n "$s" ] && [ "$s" != closed ] && return 0
+  done; return 1; }
+STBY=/run/zm2/dac-standby; rm -f $STBY; quiet=0
 rm -f /run/zm2/audio-tick; mkfifo /run/zm2/audio-tick; exec 9<>/run/zm2/audio-tick
 jprev=""; n=0
 while true; do
-  jackstate; n=$((n+1))
-  if [ "$J" != "$jprev" ] || [ $n -ge 30 ]; then    # ask the DAC driver only when a connector changed (and every 30 s as a safety net)
+  jackstate
+  if [ -e $STBY ]; then tick=1; else tick=10; fi    # deciseconds
+  n=$((n+tick))
+  mode=""; IFS= read -r mode < /etc/zm2/power_mode 2>/dev/null; after=15; IFS= read -r after < /etc/zm2/dac_standby 2>/dev/null
+  case "$after" in ''|*[!0-9]*) after=15 ;; esac
+  if busy; then quiet=0; [ -e $STBY ] && /usr/local/lib/zm2/zm2ctl dac wake >/dev/null
+  else
+    quiet=$((quiet+tick))
+    if [ "$mode" = directdc ] || [ "$after" = 0 ]; then quiet=0; [ -e $STBY ] && /usr/local/lib/zm2/zm2ctl dac wake >/dev/null
+    elif [ ! -e $STBY ] && [ $quiet -ge $((after*10)) ]; then /usr/local/lib/zm2/zm2ctl dac standby >/dev/null; fi
+  fi
+  if [ "$J" != "$jprev" ] || [ $n -ge 300 ]; then    # ask the DAC driver only when a connector changed (and every 30 s as a safety net)
     jprev=$J; n=0
     btl=$(amixer -c0 cget name='jack status btl' | sed -n 's/.*: values=//p')
     se=$(amixer -c0 cget name='jack status se' | sed -n 's/.*: values=//p')
     if [ "$btl" = "1" ]; then want=smaster-btl; elif [ "${se:-0}" != "0" ]; then want=smaster-se; else want=$last; fi
-    if [ -n "$want" ] && [ "$want" != "$last" ]; then $A name='headphone amp' $want; echo "zm2-audio: jack -> $want" > /dev/kmsg; last=$want; save; aplay -q -D hw:0,0 -f S32_LE -r 44100 -c 2 -d 1 /dev/zero 2>/dev/null; fi  # zm2-warmup: switch the output relay now, not at first play
+    if [ -n "$want" ] && [ "$want" != "$last" ]; then $A name='headphone amp' $want; echo "zm2-audio: jack -> $want" > /dev/kmsg; last=$want; save; [ -e $STBY ] || aplay -q -D hw:0,0 -f S32_LE -r 44100 -c 2 -d 1 /dev/zero 2>/dev/null; fi  # zm2-warmup: switch the output relay now, not at first play
   fi
   if owner && [ "$O" != "$src" ]; then
     $A name='master volume' $SAFE; echo "zm2-audio: new source $O, volume $SAFE" > /dev/kmsg
     src=$O; save
   fi
-  read -r -t 1 -u 9 _    # 1 s wait without starting a program
+  [ $tick = 1 ] && read -r -t 0.1 -u 9 _ || read -r -t 1 -u 9 _    # wait without starting a program
 done
