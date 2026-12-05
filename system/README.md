@@ -15,7 +15,7 @@
 | `zm2-batd.c` | Battery statistics daemon |
 | `zm2-slot.c` | Reads and updates the A/B slot metadata in `misc` |
 | `zm2-novol.c` | LD_PRELOAD for PGGB-Audio-Link: blocks it setting the DAC to 0 dB on every open |
-| `zm2-dacwake.c` | LD_PRELOAD for the programs that open the DAC themselves: wakes it from idle standby first |
+| `zm2-alsa.c` | LD_PRELOAD for the programs that open the DAC themselves: wakes it from idle standby first |
 | `systemd/` | All services and drop-ins (`zm2-quiet.conf` drop-ins pin services to cores) |
 | `etc/` | ALSA routing, endpoint configs, network, journald in RAM |
 | `packages.txt` | Debian packages installed by hand on the reference player |
@@ -26,5 +26,5 @@ Build the C helpers:
 aarch64-linux-gnu-gcc -O2 -static -o zm2-batd zm2-batd.c
 aarch64-linux-gnu-gcc -O2 -static -o zm2-slot zm2-slot.c
 aarch64-linux-gnu-gcc -O2 -shared -fPIC -o zm2-novol.so zm2-novol.c
-aarch64-linux-gnu-gcc -O2 -shared -fPIC -o zm2-dacwake.so zm2-dacwake.c -ldl
+aarch64-linux-gnu-gcc -O2 -shared -fPIC -o zm2-alsa.so zm2-alsa.c -ldl
 ```

@@ -13,7 +13,7 @@ rm -rf $RF/usr/local/share/zm2-linux; cp -r $S/repo $RF/usr/local/share/zm2-linu
 for f in $S/repo/system/bin/*; do install -m755 "$f" $L/; done
 install -m755 $S/relbin/zm2-ui $S/relbin/zm2-dsp $S/relbin/zm2-batd $S/relbin/zm2-slot $L/
 install -m644 $S/relbin/zm2-novol.so $L/
-install -m644 $S/relbin/zm2-dacwake.so $L/
+install -m644 $S/relbin/zm2-alsa.so $L/
 install -m755 $S/relbin/dsee-helper $RF/opt/zm2-android/bin/
 install -m755 $S/repo/tools/zm2-shot.py $RF/usr/local/bin/zm2-shot
 mkdir -p $RF/usr/local/share/zm2-web; install -m644 $S/repo/web/zm2-web.py $S/repo/web/index.html $RF/usr/local/share/zm2-web/
