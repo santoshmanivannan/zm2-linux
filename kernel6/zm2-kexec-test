@@ -1,0 +1,30 @@
+#!/bin/sh
+# Boot a test kernel from the running 5.4 system with kexec. Nothing is written to the eMMC:
+# power off (or `reboot` over telnet) and the player comes back on its normal 5.4 kernel.
+# Usage: zm2-kexec-test Image dtb initramfs.cpio.gz
+set -e
+IMG=${1:?Image}; DTB=${2:?dtb}; RD=${3:?initramfs}
+CMD="console=tty0 loglevel=7 rdinit=/init clk_ignore_unused pd_ignore_unused"
+
+# never switch kernels while music plays
+for s in /proc/asound/card*/pcm*p/sub0/status; do
+	grep -q closed "$s" || { echo "audio is playing ($s), not switching"; exit 1; }
+done
+# quiet the audio path first so the switch can't pop
+systemctl stop zm2-arbiter soloist roonbridge networkaudiod pggb-audio-link zm2-usbdac 2>/dev/null || true
+zm2ctl dac standby 2>/dev/null || true
+
+# The hardware watchdog keeps running across kexec. Give the new kernel the maximum 128 s
+# before it bites, so it has time to take the watchdog over; a hang still ends in a reset to 5.4.
+mkdir -p /run/systemd/system.conf.d
+printf '[Manager]\nRuntimeWatchdogSec=128s\n' > /run/systemd/system.conf.d/zm2-kexec.conf
+systemctl daemon-reexec
+sleep 1
+
+# save the 5.4 pmem area so the 6.12 crash log can be compared afterwards
+dd if=/dev/pmem0 of=/root/pmem-before-kexec.bin bs=64k count=1 2>/dev/null || true
+
+kexec -l "$IMG" --dtb="$DTB" --initrd="$RD" --command-line="$CMD"
+sync
+echo "switching to the test kernel: USB network at 172.16.42.1 (telnet) in about 20 s"
+kexec -e

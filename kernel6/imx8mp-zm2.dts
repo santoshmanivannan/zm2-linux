@@ -1,0 +1,276 @@
+// SPDX-License-Identifier: (GPL-2.0+ OR MIT)
+/*
+ * Sony NW-WM1ZM2 (ICX1298) for NXP's Linux 6.12 (linux-imx lf-6.12.y). Step 1: minimal bring-up.
+ * Pin settings, regulators and reserved memory come from Sony's GPL 5.4 device tree
+ * (arch/arm64/boot/dts/sony/imx8mp-dmp1.dts, Copyright 2020 Sony Home Entertainment & Sound Products Inc.,
+ * 2021 Sony Corporation).
+ *
+ * In: CPU, memory, Sony's reserved memory, microSD (usdhc2), eMMC (usdhc3), USB in device mode, watchdog,
+ *     crash log (ramoops) in Sony's 64 KiB pmem area, readable after a reboot.
+ * Left out on purpose: the PMIC driver (voltages stay as the bootloader set them), display, touch, audio,
+ *     Wi-Fi, battery and charger, the USB-C controller.
+ */
+/dts-v1/;
+
+#include <dt-bindings/gpio/gpio.h>
+#include "imx8mp.dtsi"
+
+/ {
+	model = "Sony NW-WM1ZM2 (ICX1298)";
+	compatible = "sony,nw-wm1zm2", "fsl,imx8mp";
+
+	chosen {
+		stdout-path = "";
+	};
+
+	/* as the bootloader reports it (OP-TEE's 0x56000000-0x58000000 is cut out) */
+	memory@40000000 {
+		device_type = "memory";
+		reg = <0x0 0x40000000 0x0 0x16000000>,
+		      <0x0 0x58000000 0x0 0xa8000000>,
+		      <0x1 0x00000000 0x0 0x40000000>;
+	};
+
+	reserved-memory {
+		#address-cells = <2>;
+		#size-cells = <2>;
+		ranges;
+
+		/* OP-TEE (secure world) */
+		optee_core@56000000 {
+			reg = <0 0x56000000 0 0x1c00000>;
+			no-map;
+		};
+		optee_shm@57c00000 {
+			reg = <0 0x57c00000 0 0x400000>;
+			no-map;
+		};
+		rpmsg@55800000 {
+			reg = <0 0x55800000 0 0x800000>;
+			no-map;
+		};
+		vdev0vring0@55000000 {
+			reg = <0 0x55000000 0 0x8000>;
+			no-map;
+		};
+		vdev0vring1@55008000 {
+			reg = <0 0x55008000 0 0x8000>;
+			no-map;
+		};
+		vdevbuffer@55400000 {
+			reg = <0 0x55400000 0 0x100000>;
+			no-map;
+		};
+		ocram@900000 {
+			reg = <0 0x00900000 0 0x70000>;
+			no-map;
+		};
+		m4@80000000 {
+			reg = <0 0x80000000 0 0x1000000>;
+			no-map;
+		};
+		audio@81000000 {
+			reg = <0 0x81000000 0 0x10000000>;
+			no-map;
+		};
+		dsp@92400000 {
+			reg = <0 0x92400000 0 0x2000000>;
+			no-map;
+		};
+		/* NXP's default is 960 MiB; use Sony's 880 MiB below the 32-bit line */
+		linux,cma {
+			size = <0 0x37000000>;
+		};
+		/* Sony's pmem area (exposed as /dev/pmem0 on 5.4): kernel log and crash dump of the 6.12 test boot */
+		ramoops@94400000 {
+			compatible = "ramoops";
+			reg = <0 0x94400000 0 0x10000>;
+			record-size = <0x2000>;
+			console-size = <0xc000>;
+			mem-type = <1>;		/* uncached, so the log survives a reset intact */
+			pmsg-size = <0>;
+			ftrace-size = <0>;
+		};
+	};
+
+	reg_usdhc2_vmmc: regulator-usdhc2 {
+		compatible = "regulator-fixed";
+		regulator-name = "VSD_3V3";
+		regulator-min-microvolt = <3300000>;
+		regulator-max-microvolt = <3300000>;
+		gpio = <&gpio2 19 GPIO_ACTIVE_HIGH>;
+		enable-active-high;
+		startup-delay-us = <100>;
+		off-on-delay-us = <12000>;
+	};
+};
+
+/* USB-C port in device mode: the USB network link (and later the USB DAC) */
+&usb3_phy0 {
+	fsl,phy-tx-preemp-amp-tune = <3>;
+	status = "okay";
+};
+
+&usb3_0 {
+	status = "okay";
+};
+
+&usb_dwc3_0 {
+	dr_mode = "peripheral";
+	snps,usb2-lpm-disable;
+	snps,has-lpm-erratum;
+	status = "okay";
+};
+
+/* microSD: the Linux system card */
+&usdhc2 {
+	pinctrl-names = "default", "state_100mhz", "state_200mhz";
+	pinctrl-0 = <&pinctrl_usdhc2>, <&pinctrl_usdhc2_gpio>;
+	pinctrl-1 = <&pinctrl_usdhc2_100mhz>, <&pinctrl_usdhc2_gpio>;
+	pinctrl-2 = <&pinctrl_usdhc2_200mhz>, <&pinctrl_usdhc2_gpio>;
+	cd-gpios = <&gpio1 19 GPIO_ACTIVE_HIGH>;
+	vmmc-supply = <&reg_usdhc2_vmmc>;
+	bus-width = <4>;
+	no-1-8-v;			/* no PMIC driver yet, so no 1.8 V signalling */
+	status = "okay";
+};
+
+/* eMMC (Android, boot slots): read access for the slot tools */
+&usdhc3 {
+	pinctrl-names = "default", "state_100mhz", "state_200mhz";
+	pinctrl-0 = <&pinctrl_usdhc3>;
+	pinctrl-1 = <&pinctrl_usdhc3_100mhz>;
+	pinctrl-2 = <&pinctrl_usdhc3_200mhz>;
+	bus-width = <8>;
+	non-removable;
+	no-1-8-v;
+	status = "okay";
+};
+
+&wdog1 {
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_wdog>;
+	fsl,ext-reset-output;
+	status = "okay";
+};
+
+&iomuxc {
+	pinctrl_usdhc2: usdhc2grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_SD2_CLK__USDHC2_CLK	0x190
+			MX8MP_IOMUXC_SD2_CMD__USDHC2_CMD	0x1d0
+			MX8MP_IOMUXC_SD2_DATA0__USDHC2_DATA0	0x1d0
+			MX8MP_IOMUXC_SD2_DATA1__USDHC2_DATA1	0x1d0
+			MX8MP_IOMUXC_SD2_DATA2__USDHC2_DATA2	0x1d0
+			MX8MP_IOMUXC_SD2_DATA3__USDHC2_DATA3	0x1d0
+			MX8MP_IOMUXC_GPIO1_IO04__USDHC2_VSELECT	0x0
+		>;
+	};
+	pinctrl_usdhc2_100mhz: usdhc2grp-100mhz {
+		fsl,pins = <
+			MX8MP_IOMUXC_SD2_CLK__USDHC2_CLK	0x194
+			MX8MP_IOMUXC_SD2_CMD__USDHC2_CMD	0x1d4
+			MX8MP_IOMUXC_SD2_DATA0__USDHC2_DATA0	0x1d4
+			MX8MP_IOMUXC_SD2_DATA1__USDHC2_DATA1	0x1d4
+			MX8MP_IOMUXC_SD2_DATA2__USDHC2_DATA2	0x1d4
+			MX8MP_IOMUXC_SD2_DATA3__USDHC2_DATA3	0x1d4
+			MX8MP_IOMUXC_GPIO1_IO04__USDHC2_VSELECT	0x0
+		>;
+	};
+	pinctrl_usdhc2_200mhz: usdhc2grp-200mhz {
+		fsl,pins = <
+			MX8MP_IOMUXC_SD2_CLK__USDHC2_CLK	0x192
+			MX8MP_IOMUXC_SD2_CMD__USDHC2_CMD	0x1d2
+			MX8MP_IOMUXC_SD2_DATA0__USDHC2_DATA0	0x1d2
+			MX8MP_IOMUXC_SD2_DATA1__USDHC2_DATA1	0x1d2
+			MX8MP_IOMUXC_SD2_DATA2__USDHC2_DATA2	0x1d2
+			MX8MP_IOMUXC_SD2_DATA3__USDHC2_DATA3	0x1d2
+			MX8MP_IOMUXC_GPIO1_IO04__USDHC2_VSELECT	0x0
+		>;
+	};
+	pinctrl_usdhc2_gpio: usdhc2grp-gpio {
+		fsl,pins = <
+			MX8MP_IOMUXC_ENET_TD2__GPIO1_IO19	0x0	/* SD_INS in */
+			MX8MP_IOMUXC_SD2_RESET_B__GPIO2_IO19	0x0	/* CARD_EN out */
+		>;
+	};
+	pinctrl_usdhc3: usdhc3grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_NAND_WE_B__USDHC3_CLK	0x190
+			MX8MP_IOMUXC_NAND_WP_B__USDHC3_CMD	0x1d0
+			MX8MP_IOMUXC_NAND_DATA04__USDHC3_DATA0	0x1d0
+			MX8MP_IOMUXC_NAND_DATA05__USDHC3_DATA1	0x1d0
+			MX8MP_IOMUXC_NAND_DATA06__USDHC3_DATA2	0x1d0
+			MX8MP_IOMUXC_NAND_DATA07__USDHC3_DATA3	0x1d0
+			MX8MP_IOMUXC_NAND_RE_B__USDHC3_DATA4	0x1d0
+			MX8MP_IOMUXC_NAND_CE2_B__USDHC3_DATA5	0x1d0
+			MX8MP_IOMUXC_NAND_CE3_B__USDHC3_DATA6	0x1d0
+			MX8MP_IOMUXC_NAND_CLE__USDHC3_DATA7	0x1d0
+			MX8MP_IOMUXC_NAND_CE1_B__USDHC3_STROBE	0x190
+		>;
+	};
+	pinctrl_usdhc3_100mhz: usdhc3grp-100mhz {
+		fsl,pins = <
+			MX8MP_IOMUXC_NAND_WE_B__USDHC3_CLK	0x194
+			MX8MP_IOMUXC_NAND_WP_B__USDHC3_CMD	0x1d4
+			MX8MP_IOMUXC_NAND_DATA04__USDHC3_DATA0	0x1d4
+			MX8MP_IOMUXC_NAND_DATA05__USDHC3_DATA1	0x1d4
+			MX8MP_IOMUXC_NAND_DATA06__USDHC3_DATA2	0x1d4
+			MX8MP_IOMUXC_NAND_DATA07__USDHC3_DATA3	0x1d4
+			MX8MP_IOMUXC_NAND_RE_B__USDHC3_DATA4	0x1d4
+			MX8MP_IOMUXC_NAND_CE2_B__USDHC3_DATA5	0x1d4
+			MX8MP_IOMUXC_NAND_CE3_B__USDHC3_DATA6	0x1d4
+			MX8MP_IOMUXC_NAND_CLE__USDHC3_DATA7	0x1d4
+			MX8MP_IOMUXC_NAND_CE1_B__USDHC3_STROBE	0x194
+		>;
+	};
+	pinctrl_usdhc3_200mhz: usdhc3grp-200mhz {
+		fsl,pins = <
+			MX8MP_IOMUXC_NAND_WE_B__USDHC3_CLK	0x196
+			MX8MP_IOMUXC_NAND_WP_B__USDHC3_CMD	0x1d4
+			MX8MP_IOMUXC_NAND_DATA04__USDHC3_DATA0	0x1d4
+			MX8MP_IOMUXC_NAND_DATA05__USDHC3_DATA1	0x1d4
+			MX8MP_IOMUXC_NAND_DATA06__USDHC3_DATA2	0x1d4
+			MX8MP_IOMUXC_NAND_DATA07__USDHC3_DATA3	0x1d4
+			MX8MP_IOMUXC_NAND_RE_B__USDHC3_DATA4	0x1d4
+			MX8MP_IOMUXC_NAND_CE2_B__USDHC3_DATA5	0x1d4
+			MX8MP_IOMUXC_NAND_CE3_B__USDHC3_DATA6	0x1d4
+			MX8MP_IOMUXC_NAND_CLE__USDHC3_DATA7	0x1d4
+			MX8MP_IOMUXC_NAND_CE1_B__USDHC3_STROBE	0x194
+		>;
+	};
+	pinctrl_wdog: wdoggrp {
+		fsl,pins = <
+			MX8MP_IOMUXC_GPIO1_IO02__WDOG1_WDOG_B	0x06
+		>;
+	};
+};
+
+/*
+ * Blocks the ZM2 doesn't have or doesn't need yet. NXP's i.MX8MP tree switches them on; on the ZM2 one of
+ * them hangs the chip in the deferred-probe stage (right after the HDMI interrupt controller). busfreq
+ * also changes the DDR clock through the secure firmware, which Sony configures differently.
+ */
+/delete-node/ &{/busfreq};
+/delete-node/ &{/display-subsystem};
+&noc { status = "disabled"; };
+&hdmi_blk_ctrl { status = "disabled"; };
+&irqsteer_hdmi { status = "disabled"; };
+&media_blk_ctrl { status = "disabled"; };
+&vpumix_blk_ctrl { status = "disabled"; };
+&audio_blk_ctrl { status = "disabled"; };
+&audiomix_pd { status = "disabled"; };
+&dma_apbh { status = "disabled"; };
+&crypto { status = "disabled"; };
+&caam_sm { status = "disabled"; };
+&caam_snvs { status = "disabled"; };
+&irq_sec_vio { status = "disabled"; };
+&vpu_g1 { status = "disabled"; };
+&vpu_g2 { status = "disabled"; };
+&vpu_vc8000e { status = "disabled"; };
+&vpu_v4l2 { status = "disabled"; };
+&gpu_3d { status = "disabled"; };
+&gpu_2d { status = "disabled"; };
+&mix_gpu_ml { status = "disabled"; };
+&dsp { status = "disabled"; };
+&mu2 { status = "disabled"; };	/* audio-domain mailbox: comes back with audio */
