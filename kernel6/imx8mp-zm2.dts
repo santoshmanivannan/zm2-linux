@@ -156,7 +156,7 @@
 	};
 
 	/* Sony: pwm1 at 90 kHz, 256 levels, default 77 */
-	backlight: backlight {
+	backlight: pwm_backlight {	/* Sony's name: zm2 scripts use /sys/devices/platform/pwm_backlight */
 		compatible = "pwm-backlight";
 		pwms = <&pwm1 0 11111 0>;
 		power-supply = <&reg_bl_en>;
@@ -261,6 +261,21 @@
 	status = "okay";
 };
 
+/* battery gauge (LC709204F) on i2c2, with Sony's settings */
+&i2c2 {
+	clock-frequency = <375000>;
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c2>;
+	status = "okay";
+
+	fuel-gauge@b {
+		compatible = "shes,lc709204";
+		reg = <0x0b>;
+		initializer = <0x0b 0x2125 0x12 0x03 0x1c 0x0e 0x1e 0x0a 0x06 0xd6b 0x0c 0x1e 0x16 0x01 0x07 0xaa55 0x13 0x01 0x14 0xd16 0x0a 0x00 0x15 0x01>;
+		full_battery_capacity = <3000000>;
+	};
+};
+
 /* touch (Cypress TrueTouch Gen5, mainline cyttsp5 driver) on i2c4, as Sony wires it */
 &i2c4 {
 	clock-frequency = <375000>;
@@ -353,6 +368,12 @@
 		fsl,pins = <
 			MX8MP_IOMUXC_I2C1_SCL__I2C1_SCL		0x40000083
 			MX8MP_IOMUXC_I2C1_SDA__I2C1_SDA		0x40000083
+		>;
+	};
+	pinctrl_i2c2: i2c2grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_I2C2_SCL__I2C2_SCL		0x40000083
+			MX8MP_IOMUXC_I2C2_SDA__I2C2_SDA		0x40000083
 		>;
 	};
 	pinctrl_i2c4: i2c4grp {

@@ -19,7 +19,9 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
 | Touch (mainline cyttsp5 + `0002-cyttsp5-sentinel-and-sysinfo.patch`) | works (5 points, 720x1280, sensor flipped 180° in DT) |
 | Wi-Fi: QCA9377 SDIO with mainline `ath10k_sdio` (modules), linux-firmware `firmware-sdio-5.bin` + Sony `bdwlan30.bin` as `board.bin` | works: 5 GHz, same network setup as 5.4 |
 | Audio (cxd3778gf, SAI, FPGA) | todo, the hard part |
-| Battery gauge, charger, USB-C | todo |
+| Battery gauge (`lc709204-zm2.c`, port of Sony's driver) | works: capacity, voltage, temperature, status |
+| Charger (BQ25898) | no driver needed for now: it keeps Sony's settings (1.98 A, 4.32 V, watchdog off) |
+| USB-C controller (fusb307) | todo |
 
 ## Lessons so far
 
@@ -51,7 +53,8 @@ cp imx8mp-zm2.dts linux-imx/arch/arm64/boot/dts/freescale/
 echo 'dtb-$(CONFIG_ARCH_MXC) += imx8mp-zm2.dtb' >> linux-imx/arch/arm64/boot/dts/freescale/Makefile
 make -C linux-imx O=out ARCH=arm64 imx_v8_defconfig
 cp panel-sony-icx1298.c linux-imx/drivers/gpu/drm/panel/   # plus Kconfig/Makefile entries (DRM_PANEL_SONY_ICX1298)
-# then enable, as built-in: DRM_PANEL_SONY_ICX1298 TOUCHSCREEN_CYTTSP5 USB_DWC3 USB_DWC3_IMX8MP PHY_FSL_IMX8MQ_USB USB_CONFIGFS_ECM
+cp lc709204-zm2.c linux-imx/drivers/power/supply/   # plus Kconfig/Makefile entries (BATTERY_LC709204_ZM2)
+# then enable, as built-in: DRM_PANEL_SONY_ICX1298 TOUCHSCREEN_CYTTSP5 BATTERY_LC709204_ZM2 IP_NF_IPTABLES IP_NF_FILTER IP_NF_TARGET_REJECT USB_DWC3 USB_DWC3_IMX8MP PHY_FSL_IMX8MQ_USB USB_CONFIGFS_ECM
 #   MMC_SDHCI_ESDHC_IMX EXT4_FS PSTORE_RAM IMX2_WDT KEXEC CPU_FREQ_DEFAULT_GOV_SCHEDUTIL; LOCALVERSION="-zm2"
 make -C linux-imx O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image freescale/imx8mp-zm2.dtb
 ```

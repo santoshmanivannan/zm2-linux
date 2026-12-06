@@ -1,4 +1,6 @@
 [Unit]
+# Sony's 5.4 modules; 6.12 has touch built in
+ConditionKernelVersion=<6
 Description=ZM2 touchscreen (Sony cyttsp5 driver, no firmware loader)
 # started early, without waiting for the rest of system init: the UI needs only the root filesystem and the touch driver
 DefaultDependencies=no
