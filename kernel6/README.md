@@ -14,7 +14,8 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
 | 6.12 boots to the Debian system on the microSD | done |
 | microSD, eMMC, USB network, watchdog, 4 CPUs, ramoops | working |
 | CPU frequency scaling (1.2/1.6/1.8 GHz, schedutil), PMIC (CPU rail only) | done: idles at 0.85 V vs 0.95 V on 5.4 |
-| Display (st7703), backlight, touch, buttons | todo |
+| Side buttons, hold switch, power key (gpio-keys / snvs-powerkey, names the UI expects) | done |
+| Display (st7703), backlight, touch | next |
 | Wi-Fi (qcacld) | todo |
 | Audio (cxd3778gf, SAI, FPGA) | todo, the hard part |
 | Battery gauge, charger, USB-C | todo |
@@ -24,6 +25,11 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
 - The hardware watchdog keeps running across kexec. `zm2-kexec-test` raises systemd's timeout to 128 s first.
 - NXP's busfreq, HDMI/media/VPU/GPU blocks, the audio-domain mailbox and CAAM must be off: one of them hangs
   the chip or raises an SError on this board.
+
+- The card's ext4 must not have the `orphan_file` feature (e2fsprogs 1.47 turns it on by default). 6.12 sets the
+  `orphan_present` flag while it runs, and if it is cut off uncleanly, 5.4 refuses to mount the card read-write
+  and stays in the RAM rescue system. Fix: `e2fsck -fy` then `tune2fs -O ^orphan_file` on the card.
+  `release/build-stage3.sh` now creates the filesystem without it.
 
 ## Build
 

@@ -6,5 +6,5 @@ USED=$(du -sm $RF | cut -f1); SZ=$(( USED * 13 / 10 + 400 ))   # MiB with headro
 [ -f $IMG ] && rm -f $IMG
 truncate -s $(( SZ + 1 ))M $IMG
 echo 'start=2048, type=83' | sfdisk -q $IMG
-mke2fs -q -t ext4 -L ZM2ROOT -E offset=1048576 -d $RF -m 1 $IMG ${SZ}M
+mke2fs -q -t ext4 -O ^orphan_file -L ZM2ROOT -E offset=1048576 -d $RF -m 1 $IMG ${SZ}M
 sync; ls -l $IMG; echo STAGE3_DONE

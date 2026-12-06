@@ -13,6 +13,7 @@
 /dts-v1/;
 
 #include <dt-bindings/gpio/gpio.h>
+#include <dt-bindings/input/input.h>
 #include "imx8mp.dtsi"
 
 / {
@@ -93,6 +94,56 @@
 		};
 	};
 
+	/* side buttons; the UI looks for the name "gpio-keys" */
+	gpio-keys {
+		compatible = "gpio-keys";
+		pinctrl-names = "default";
+		pinctrl-0 = <&pinctrl_gpio_key>, <&pinctrl_hold>;
+
+		key-play {
+			label = "play";
+			linux,code = <KEY_PLAYPAUSE>;
+			gpios = <&gpio1 24 GPIO_ACTIVE_LOW>;
+			debounce-interval = <40>;
+			wakeup-source;
+		};
+		key-volume-up {
+			label = "volume_up";
+			linux,code = <KEY_VOLUMEUP>;
+			gpios = <&gpio1 23 GPIO_ACTIVE_LOW>;
+			debounce-interval = <40>;
+			wakeup-source;
+		};
+		key-volume-down {
+			label = "volume_down";
+			linux,code = <KEY_VOLUMEDOWN>;
+			gpios = <&gpio1 25 GPIO_ACTIVE_LOW>;
+			debounce-interval = <40>;
+			wakeup-source;
+		};
+		key-ff {
+			label = "ff";
+			linux,code = <KEY_NEXTSONG>;
+			gpios = <&gpio1 22 GPIO_ACTIVE_LOW>;
+			debounce-interval = <40>;
+			wakeup-source;
+		};
+		key-fr {
+			label = "fr";
+			linux,code = <KEY_PREVIOUSSONG>;
+			gpios = <&gpio1 21 GPIO_ACTIVE_LOW>;
+			debounce-interval = <40>;
+			wakeup-source;
+		};
+		switch-hold {
+			label = "hold";
+			linux,input-type = <EV_SW>;
+			linux,code = <SW_MUTE_DEVICE>;
+			gpios = <&gpio1 20 GPIO_ACTIVE_LOW>;
+			debounce-interval = <40>;
+		};
+	};
+
 	reg_usdhc2_vmmc: regulator-usdhc2 {
 		compatible = "regulator-fixed";
 		regulator-name = "VSD_3V3";
@@ -137,6 +188,11 @@
 			};
 		};
 	};
+};
+
+/* power key (the UI looks for "powerkey") */
+&snvs_pwrkey {
+	status = "okay";
 };
 
 /* USB-C port in device mode: the USB network link (and later the USB DAC) */
@@ -193,6 +249,20 @@
 		fsl,pins = <
 			MX8MP_IOMUXC_I2C1_SCL__I2C1_SCL		0x40000083
 			MX8MP_IOMUXC_I2C1_SDA__I2C1_SDA		0x40000083
+		>;
+	};
+	pinctrl_gpio_key: gpiokeygrp {
+		fsl,pins = <
+			MX8MP_IOMUXC_ENET_RX_CTL__GPIO1_IO24	0x80
+			MX8MP_IOMUXC_ENET_TXC__GPIO1_IO23	0x80
+			MX8MP_IOMUXC_ENET_RXC__GPIO1_IO25	0x80
+			MX8MP_IOMUXC_ENET_TX_CTL__GPIO1_IO22	0x80
+			MX8MP_IOMUXC_ENET_TD0__GPIO1_IO21	0x80
+		>;
+	};
+	pinctrl_hold: holdgrp {
+		fsl,pins = <
+			MX8MP_IOMUXC_ENET_TD1__GPIO1_IO20	0x80
 		>;
 	};
 	pinctrl_usdhc2: usdhc2grp {
