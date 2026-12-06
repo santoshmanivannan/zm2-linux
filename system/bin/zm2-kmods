@@ -1,6 +1,7 @@
 #!/bin/sh
 # Pick the module set built for the running kernel (sets live in /usr/local/lib/zm2/kmods/<build number>/).
 # Lets two kernels share one card: flashing the old boot image back brings its own modules back.
+case $(uname -r) in 5.4.*) ;; *) exit 0 ;; esac   # only Sony 5.4 kernels use these sets
 N=$(uname -v | sed 's/^#\([0-9]*\).*/\1/'); D=/usr/local/lib/zm2; S=$D/kmods/$N; K=/lib/modules/$(uname -r)/extra
 [ -d "$S" ] || exit 0
 [ "$(cat $D/kmods/active 2>/dev/null)" = "$N" ] && exit 0
