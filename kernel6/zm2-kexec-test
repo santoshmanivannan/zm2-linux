@@ -4,7 +4,7 @@
 # Usage: zm2-kexec-test Image dtb initramfs.cpio.gz
 set -e
 IMG=${1:?Image}; DTB=${2:?dtb}; RD=${3:?initramfs}
-CMD="console=tty0 loglevel=7 rdinit=/init clk_ignore_unused pd_ignore_unused"
+CMD="console=tty0 loglevel=7 rdinit=/init clk_ignore_unused pd_ignore_unused snd.slots=imx_cxd3778gf"
 
 # never switch kernels while music plays
 for s in /proc/asound/card*/pcm*p/sub0/status; do

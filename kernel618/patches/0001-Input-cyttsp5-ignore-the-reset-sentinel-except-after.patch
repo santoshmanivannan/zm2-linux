@@ -1,0 +1,98 @@
+From 7a07f0710ba4987222df8fa454bb2270756648fa Mon Sep 17 00:00:00 2001
+From: ZM2 Linux <noreply@users.noreply.github.com>
+Date: Sun, 6 Dec 2026 18:26:39 +0000
+Subject: [PATCH 1/2] Input: cyttsp5: ignore the reset sentinel except after
+ launch-app, clear stale replies, retry sysinfo
+
+The controller's boot-time reset sentinel completed cmd_done, so every later reply arrived one command
+late: an all-zero HID descriptor or a zeroed sysinfo block, and every touch dropped. Seen on the
+Sony NW-WM1ZM2.
+---
+ drivers/input/touchscreen/cyttsp5.c | 27 ++++++++++++++++++++++++---
+ 1 file changed, 24 insertions(+), 3 deletions(-)
+
+diff --git a/drivers/input/touchscreen/cyttsp5.c b/drivers/input/touchscreen/cyttsp5.c
+index ffb5392fd..ebf6c6092 100644
+--- a/drivers/input/touchscreen/cyttsp5.c
++++ b/drivers/input/touchscreen/cyttsp5.c
+@@ -196,6 +196,7 @@ struct cyttsp5_hid_desc {
+ struct cyttsp5 {
+ 	struct device *dev;
+ 	struct completion cmd_done;
++	bool want_sentinel;	/* launch-app reply is the reset sentinel */
+ 	struct cyttsp5_sysinfo sysinfo;
+ 	struct cyttsp5_hid_desc hid_desc;
+ 	u8 cmd_buf[CYTTSP5_PREALLOCATED_CMD_BUFFER];
+@@ -246,6 +247,9 @@ static int cyttsp5_write(struct cyttsp5 *ts, unsigned int reg, u8 *data,
+ 	if (size + 1 > HID_OUTPUT_MAX_CMD_SIZE)
+ 		return -E2BIG;
+ 
++	/* every write is a command whose reply completes cmd_done: drop any stale completion first */
++	reinit_completion(&ts->cmd_done);
++
+ 	/* High bytes of register address needed as first byte of cmd */
+ 	cmd[0] = (reg >> 8) & 0xFF;
+ 
+@@ -629,15 +633,18 @@ static int cyttsp5_hid_output_bl_launch_app(struct cyttsp5 *ts)
+ 	put_unaligned_le16(crc, &cmd[8]);
+ 	cmd[10] = HID_OUTPUT_BL_EOP;
+ 
++	ts->want_sentinel = true;
+ 	rc = cyttsp5_write(ts, HID_OUTPUT_REG, cmd,
+ 			   HID_OUTPUT_BL_LAUNCH_APP_SIZE);
+ 	if (rc) {
++		ts->want_sentinel = false;
+ 		dev_err(ts->dev, "Failed to write command %d", rc);
+ 		return rc;
+ 	}
+ 
+ 	rc = wait_for_completion_interruptible_timeout(&ts->cmd_done,
+ 				msecs_to_jiffies(CY_HID_OUTPUT_TIMEOUT_MS));
++	ts->want_sentinel = false;
+ 	if (rc <= 0) {
+ 		dev_err(ts->dev, "HID output cmd execution timed out\n");
+ 		rc = -ETIMEDOUT;
+@@ -712,7 +719,13 @@ static irqreturn_t cyttsp5_handle_irq(int irq, void *handle)
+ 
+ 	size = get_unaligned_le16(&ts->input_buf[0]);
+ 	if (size == 0) {
+-		/* reset */
++		/*
++		 * Reset sentinel. It is the reply to "launch application" only. Any other time (e.g. right after
++		 * the controller boots) completing cmd_done here makes the next command read this empty buffer
++		 * and every later reply arrive one command late (all-zero HID descriptor or zeroed sysinfo).
++		 */
++		if (!ts->want_sentinel)
++			return IRQ_HANDLED;
+ 		report_id = 0;
+ 		size = 2;
+ 	} else {
+@@ -780,7 +793,7 @@ static int cyttsp5_fill_all_touch(struct cyttsp5 *ts)
+ 
+ static int cyttsp5_startup(struct cyttsp5 *ts)
+ {
+-	int error;
++	int error, i;
+ 
+ 	error = cyttsp5_deassert_int(ts);
+ 	if (error) {
+@@ -810,7 +823,15 @@ static int cyttsp5_startup(struct cyttsp5 *ts)
+ 		return error;
+ 	}
+ 
+-	error = cyttsp5_hid_output_get_sysinfo(ts);
++	/* the first sysinfo reply can still be stale: ask again until it is usable */
++	for (i = 0; i < 5; i++) {
++		error = cyttsp5_hid_output_get_sysinfo(ts);
++		if (!error && ts->sysinfo.sensing_conf_data.max_tch &&
++		    ts->sysinfo.sensing_conf_data.res_x && ts->sysinfo.sensing_conf_data.res_y)
++			break;
++		dev_warn(ts->dev, "sysinfo attempt %d unusable (r=%d), retrying\n", i + 1, error);
++		msleep(50);
++	}
+ 	if (error) {
+ 		dev_err(ts->dev, "Error on getting sysinfo r=%d\n", error);
+ 		return error;
+-- 
+2.43.0
+
