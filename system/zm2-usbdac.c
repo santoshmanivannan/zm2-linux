@@ -77,7 +77,7 @@ static int uevent_read(int s, struct stream *st) {
         if (!strncmp(p, "STATE=", 6)) { t.play = !strcmp(p + 6, "PLAY"); seen = 1; }
         else if (!strncmp(p, "FORMAT=", 7)) t.dsd = !strcmp(p + 7, "DSD");
         else if (!strncmp(p, "FREQ=", 5)) t.rate = atoi(p + 5);
-        else if (!strncmp(p, "BIT=", 4)) t.bits = atoi(p + 4);
+        else if (!strncmp(p, "BITWIDTH=", 9)) t.bits = atoi(p + 9);
         else if (!strncmp(p, "SUBSLOT=", 8)) t.slot = atoi(p + 8);
     }
     if (!seen) return 0;
@@ -105,6 +105,12 @@ static int setup(snd_pcm_t *h, snd_pcm_format_t fmt, unsigned rate, snd_pcm_ufra
     if ((e = snd_pcm_hw_params(h, hw)) < 0) return e;
     snd_pcm_hw_params_get_period_size(hw, period, 0);
     snd_pcm_hw_params_get_buffer_size(hw, buffer);
+    /* playback starts by itself once half the buffer is queued (not on the first period) */
+    snd_pcm_sw_params_t *sw; snd_pcm_sw_params_alloca(&sw);
+    snd_pcm_sw_params_current(h, sw);
+    snd_pcm_sw_params_set_start_threshold(h, sw, snd_pcm_stream(h) == SND_PCM_STREAM_PLAYBACK ? *buffer / 2 : 1);
+    snd_pcm_sw_params_set_avail_min(h, sw, *period);
+    snd_pcm_sw_params(h, sw);
     return 0;
 }
 
@@ -143,7 +149,7 @@ static void run(int us, int card, struct stream st) {
 
     int32_t *in = malloc(cper * 8 + 64), *out = malloc(cper * 8 + 64);
     int dop = 0, dop_last = 0, dop_seen = 0, opened_dsd = -1;
-    long target = 0; int fb = 0, prime = 1, silent = 0;
+    long target = 0, xruns = 0; int fb = 0, prime = 1, silent = 0, mul = 1, half = 0; uint32_t hl = 0, hr = 0;
     struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
     snd_pcm_start(cap);
     logm("usbdac: start %u Hz, %d-bit in %d-byte slots", rate, st.bits, st.slot);
@@ -176,34 +182,52 @@ static void run(int us, int card, struct stream st) {
             dop_seen = d ? (dop_seen < 0 ? 1 : dop_seen + 1) : (dop_seen > 0 ? -1 : dop_seen - 1);
             if (dop_seen >= 8) dop = 1; else if (dop_seen <= -8) dop = 0;
         }
-        if (dop) for (long i = 0; i < n * 2; i++) ((uint16_t *)out)[i] = ((uint32_t)out[i] >> 8) & 0xffff;
+        /* DoP -> native DSD in 32-bit words (DSD_U32_LE, oldest byte in the MSB): two DoP frames make one DSD frame.
+           The DAC's audio port only plays DSD in 32-bit slots */
+        long dn = n;
+        if (dop) {
+            long o = 0;
+            for (long i = 0; i < n; i++) {
+                uint32_t l = ((uint32_t)out[2 * i] >> 8) & 0xffff, r = ((uint32_t)out[2 * i + 1] >> 8) & 0xffff;
+                if (!half) { hl = l; hr = r; half = 1; }
+                else { out[2 * o] = (int32_t)(hl << 16 | l); out[2 * o + 1] = (int32_t)(hr << 16 | r); o++; half = 0; }
+            }
+            dn = o;
+        } else half = 0;
 
+        /* 24/32-bit streams: don't open the DAC until we know whether it's DoP (~40 ms), so DoP never plays as PCM noise */
+        if (opened_dsd < 0 && !out_s16 && dop_seen > -8 && dop_seen < 8) continue;
         /* (re)open the DAC when the mode is known or changes */
         if (opened_dsd != dop) {
             if (dac) { snd_pcm_drop(dac); snd_pcm_close(dac); dac = NULL; }
+            mul = dop ? 2 : 1;
             int e = dac_open(&dac);
             if (e < 0) {
                 snprintf(msg, sizeof msg, "state=waiting\nreason=DAC in use by another source\nrate=%u\n", rate); status(msg);
                 usleep(20000); continue;         /* keep draining the gadget so the computer doesn't stall */
             }
-            dper = per; dbuf = per * 16;
-            snd_pcm_format_t df = dop ? SND_PCM_FORMAT_DSD_U16_LE : out_s16 ? SND_PCM_FORMAT_S16_LE : SND_PCM_FORMAT_S32_LE;
-            if (setup(dac, df, rate, &dper, &dbuf) < 0) { logm("usbdac: DAC refused %s at %u", snd_pcm_format_name(df), rate); snd_pcm_close(dac); dac = NULL; break; }
+            dper = per / mul; dbuf = per * 16 / mul;
+            snd_pcm_format_t df = dop ? SND_PCM_FORMAT_DSD_U32_LE : out_s16 ? SND_PCM_FORMAT_S16_LE : SND_PCM_FORMAT_S32_LE;
+            if (setup(dac, df, rate / mul, &dper, &dbuf) < 0) { logm("usbdac: DAC refused %s at %u", snd_pcm_format_name(df), rate / mul); snd_pcm_close(dac); dac = NULL; break; }
             opened_dsd = dop; prime = 1; target = 0;
             snprintf(msg, sizeof msg, "state=playing\nformat=%s\nrate=%u\nbits=%d\n", dop ? "DSD (DoP)" : "PCM",
                      dop ? rate * 16 : rate, dop ? 1 : st.bits);
             status(msg);
-            logm("usbdac: DAC open as %s, %u Hz, period %lu, buffer %lu", snd_pcm_format_name(df), rate, dper, dbuf);
+            logm("usbdac: DAC open as %s, %u Hz, period %lu, buffer %lu", snd_pcm_format_name(df), rate / mul, dper, dbuf);
         }
 
-        snd_pcm_sframes_t w = snd_pcm_writei(dac, out, n);
-        if (w < 0) { logm("usbdac: DAC xrun"); snd_pcm_recover(dac, w, 1); prime = 1; target = 0; continue; }
-        if (prime) { if (snd_pcm_avail(dac) <= (snd_pcm_sframes_t)(dbuf / 2)) { prime = 0; snd_pcm_start(dac); } continue; }
+        if (dn == 0) continue;
+        snd_pcm_sframes_t w = snd_pcm_writei(dac, out, dn);
+        if (w < 0) {
+            if (++xruns <= 3 || xruns % 100 == 0) logm("usbdac: DAC write error %s (%ld so far)", snd_strerror(w), xruns);
+            snd_pcm_recover(dac, w, 1); prime = 1; target = 0; continue;
+        }
+        if (prime) { if (snd_pcm_state(dac) == SND_PCM_STATE_RUNNING) prime = 0; continue; }
 
         /* clock matching: total queued audio = what the DAC hasn't played + what the gadget hasn't given us */
         snd_pcm_sframes_t dd = 0, ca = snd_pcm_avail(cap);
         snd_pcm_delay(dac, &dd);
-        long q = dd + (ca > 0 ? ca : 0);
+        long q = dd * mul + (ca > 0 ? ca : 0);       /* in USB frames */
         if (!target) { target = q; continue; }
         long win = per;                              /* ~5 ms either side before acting */
         int want = q > target + win ? -1 : q < target - win ? 1 : (q > target - win / 2 && q < target + win / 2) ? 0 : fb;
@@ -212,6 +236,7 @@ static void run(int us, int card, struct stream st) {
             else if (want < 0) { sysw("f_plus", 0); sysw("f_minus", 1); }   /* send 0.01% slower */
             else { sysw("f_plus", 0); sysw("f_minus", 0); }
             fb = want;
+            logm("usbdac: clock %s (queue %ld, target %ld frames)", want > 0 ? "+0.01%" : want < 0 ? "-0.01%" : "nominal", q, target);
         }
     }
 
