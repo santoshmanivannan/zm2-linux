@@ -13,7 +13,7 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
 | 5.4 with kexec on boot_b | done |
 | 6.12 boots to the Debian system on the microSD | done |
 | microSD, eMMC, USB network, watchdog, 4 CPUs, ramoops | working |
-| CPU frequency scaling, PMIC driver | next |
+| CPU frequency scaling (1.2/1.6/1.8 GHz, schedutil), PMIC (CPU rail only) | done: idles at 0.85 V vs 0.95 V on 5.4 |
 | Display (st7703), backlight, touch, buttons | todo |
 | Wi-Fi (qcacld) | todo |
 | Audio (cxd3778gf, SAI, FPGA) | todo, the hard part |
@@ -33,7 +33,7 @@ cp imx8mp-zm2.dts linux-imx/arch/arm64/boot/dts/freescale/
 echo 'dtb-$(CONFIG_ARCH_MXC) += imx8mp-zm2.dtb' >> linux-imx/arch/arm64/boot/dts/freescale/Makefile
 make -C linux-imx O=out ARCH=arm64 imx_v8_defconfig
 # then enable, as built-in: USB_DWC3 USB_DWC3_IMX8MP PHY_FSL_IMX8MQ_USB USB_CONFIGFS_ECM
-#   MMC_SDHCI_ESDHC_IMX EXT4_FS PSTORE_RAM IMX2_WDT KEXEC; LOCALVERSION="-zm2"
+#   MMC_SDHCI_ESDHC_IMX EXT4_FS PSTORE_RAM IMX2_WDT KEXEC CPU_FREQ_DEFAULT_GOV_SCHEDUTIL; LOCALVERSION="-zm2"
 make -C linux-imx O=out ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- Image freescale/imx8mp-zm2.dtb
 ```
 

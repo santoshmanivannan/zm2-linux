@@ -105,6 +105,40 @@
 	};
 };
 
+/* CPU voltage comes from the PMIC's buck2; NXP's OPP table (1.2/1.6/1.8 GHz) is the same one Sony uses */
+&A53_0 { cpu-supply = <&buck2>; };
+&A53_1 { cpu-supply = <&buck2>; };
+&A53_2 { cpu-supply = <&buck2>; };
+&A53_3 { cpu-supply = <&buck2>; };
+
+&i2c1 {
+	clock-frequency = <375000>;	/* i.MX8MP errata limit, as Sony sets it */
+	pinctrl-names = "default";
+	pinctrl-0 = <&pinctrl_i2c1>;
+	status = "okay";
+
+	/*
+	 * PCA9450B/C (DEV_ID 0x31). Only buck2 (the CPU rail) is described: the regulator core leaves rails without a
+	 * description alone, so no other voltage can change. No interrupt, no DVS properties and no warm-reset
+	 * property, so the driver's start-up writes match what the chip already holds (checked on 5.4:
+	 * RESET_CTRL 0xa1, BUCK123_DVS 0x29).
+	 */
+	pmic@25 {
+		compatible = "nxp,pca9450c";
+		reg = <0x25>;
+
+		regulators {
+			buck2: BUCK2 {
+				regulator-name = "VDD_ARM";
+				regulator-min-microvolt = <850000>;
+				regulator-max-microvolt = <1000000>;
+				regulator-boot-on;
+				regulator-always-on;
+			};
+		};
+	};
+};
+
 /* USB-C port in device mode: the USB network link (and later the USB DAC) */
 &usb3_phy0 {
 	fsl,phy-tx-preemp-amp-tune = <3>;
@@ -155,6 +189,12 @@
 };
 
 &iomuxc {
+	pinctrl_i2c1: i2c1grp {
+		fsl,pins = <
+			MX8MP_IOMUXC_I2C1_SCL__I2C1_SCL		0x40000083
+			MX8MP_IOMUXC_I2C1_SDA__I2C1_SDA		0x40000083
+		>;
+	};
 	pinctrl_usdhc2: usdhc2grp {
 		fsl,pins = <
 			MX8MP_IOMUXC_SD2_CLK__USDHC2_CLK	0x190
