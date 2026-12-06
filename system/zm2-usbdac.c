@@ -1,0 +1,246 @@
+/* zm2-usbdac: the ZM2 as a USB DAC for a computer.
+ *
+ * Sony's USB audio gadget (f_audio_sink, built into the kernel as usb_f_uac2) receives the stream from the
+ * computer into an ALSA capture device ("UAC2_Gadget"). This bridge copies it unchanged to the DAC's main
+ * output (hw:0,0), and does the jobs Sony's own app did:
+ *   - follows the stream: the gadget sends a uevent (STATE=PLAY/STOP, FREQ=, BIT=, SUBSLOT=) when the computer
+ *     starts, stops or changes rate; the bridge opens or closes both sides to match
+ *   - clock matching: the gadget tells the computer how fast to send (asynchronous feedback). The bridge watches
+ *     how much audio is queued and nudges that rate by 0.01% steps (f_plus / f_minus) so the queue never runs
+ *     dry or overflows. Nothing is resampled
+ *   - acknowledges sample-rate changes (f_allow) so the computer doesn't wait out the gadget's 350 ms timeout
+ *   - DoP (DSD over PCM, what macOS players send) is unpacked into native DSD for the DAC
+ *   - wakes the DAC from idle standby before opening it, and releases it when the computer stops, so the
+ *     other sources (Roon, PGGB, Spotify...) can use it again
+ * PCM is passed bit-perfect: 16-bit as S16, 24-bit in 3 bytes widened to S32 by padding zeros, 32-bit as S32.
+ *
+ * Build on the player: gcc -O2 -Wall -o zm2-usbdac zm2-usbdac.c -lasound
+ */
+#define _GNU_SOURCE
+#include <alsa/asoundlib.h>
+#include <errno.h>
+#include <linux/netlink.h>
+#include <poll.h>
+#include <signal.h>
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <time.h>
+#include <unistd.h>
+
+#define SYSDIR   "/sys/class/uac2_audio/UAC2_Gadget 0"
+#define DAC      "hw:0,0"
+#define STATUS   "/run/zm2/usbdac"
+#define STANDBY  "/run/zm2/dac-standby"
+#define ZM2CTL   "/usr/local/lib/zm2/zm2ctl"
+
+static volatile sig_atomic_t quit;
+static void on_sig(int s) { (void)s; quit = 1; }
+
+static void logm(const char *fmt, ...) {
+    va_list ap; va_start(ap, fmt); vfprintf(stderr, fmt, ap); va_end(ap); fputc('\n', stderr);
+}
+
+static void sysw(const char *attr, int v) {
+    char p[128]; snprintf(p, sizeof p, SYSDIR "/%s", attr);
+    FILE *f = fopen(p, "w"); if (!f) return;
+    fprintf(f, "%d\n", v); fclose(f);
+}
+
+static void status(const char *s) {
+    FILE *f = fopen(STATUS ".t", "w"); if (!f) return;
+    fputs(s, f); fclose(f); rename(STATUS ".t", STATUS);
+}
+
+/* ---------- stream description from the gadget's uevents ---------- */
+struct stream { int play, dsd, rate, bits, slot; };
+
+static int uevent_open(void) {
+    int s = socket(AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, NETLINK_KOBJECT_UEVENT);
+    if (s < 0) return -1;
+    struct sockaddr_nl a = { .nl_family = AF_NETLINK, .nl_pid = 0, .nl_groups = 1 };
+    if (bind(s, (struct sockaddr *)&a, sizeof a) < 0) { close(s); return -1; }
+    return s;
+}
+
+/* returns 1 if the message was from the gadget and *st was updated */
+static int uevent_read(int s, struct stream *st) {
+    char buf[2048]; ssize_t n = recv(s, buf, sizeof buf - 1, MSG_DONTWAIT);
+    if (n <= 0) return 0;
+    buf[n] = 0;
+    if (!strstr(buf, "uac2_audio") && !strstr(buf, "UAC2_Gadget")) return 0;
+    struct stream t = { 0 }; int seen = 0;
+    for (char *p = buf; p < buf + n; p += strlen(p) + 1) {
+        if (!strncmp(p, "STATE=", 6)) { t.play = !strcmp(p + 6, "PLAY"); seen = 1; }
+        else if (!strncmp(p, "FORMAT=", 7)) t.dsd = !strcmp(p + 7, "DSD");
+        else if (!strncmp(p, "FREQ=", 5)) t.rate = atoi(p + 5);
+        else if (!strncmp(p, "BIT=", 4)) t.bits = atoi(p + 4);
+        else if (!strncmp(p, "SUBSLOT=", 8)) t.slot = atoi(p + 8);
+    }
+    if (!seen) return 0;
+    *st = t; return 1;
+}
+
+static int gadget_card(void) {
+    FILE *f = fopen("/proc/asound/cards", "r"); if (!f) return -1;
+    char l[256]; int c = -1;
+    while (fgets(l, sizeof l, f)) { int i; if (sscanf(l, " %d [", &i) == 1 && strstr(l, "UAC2_Gadget")) { c = i; break; } }
+    fclose(f); return c;
+}
+
+/* ---------- ALSA helpers ---------- */
+static int setup(snd_pcm_t *h, snd_pcm_format_t fmt, unsigned rate, snd_pcm_uframes_t *period, snd_pcm_uframes_t *buffer) {
+    snd_pcm_hw_params_t *hw; snd_pcm_hw_params_alloca(&hw);
+    int e;
+    if ((e = snd_pcm_hw_params_any(h, hw)) < 0) return e;
+    if ((e = snd_pcm_hw_params_set_access(h, hw, SND_PCM_ACCESS_RW_INTERLEAVED)) < 0) return e;
+    if ((e = snd_pcm_hw_params_set_format(h, hw, fmt)) < 0) return e;
+    if ((e = snd_pcm_hw_params_set_channels(h, hw, 2)) < 0) return e;
+    if ((e = snd_pcm_hw_params_set_rate(h, hw, rate, 0)) < 0) return e;
+    snd_pcm_hw_params_set_period_size_near(h, hw, period, 0);
+    snd_pcm_hw_params_set_buffer_size_near(h, hw, buffer);
+    if ((e = snd_pcm_hw_params(h, hw)) < 0) return e;
+    snd_pcm_hw_params_get_period_size(hw, period, 0);
+    snd_pcm_hw_params_get_buffer_size(hw, buffer);
+    return 0;
+}
+
+static int dac_open(snd_pcm_t **h) {
+    if (access(STANDBY, F_OK) == 0) { if (system(ZM2CTL " dac wake >/dev/null 2>&1")) {} }
+    return snd_pcm_open(h, DAC, SND_PCM_STREAM_PLAYBACK, 0);
+}
+
+/* DoP: in every 32-bit sample the top byte alternates 0x05 / 0xFA (per frame, same in both channels) */
+static int dop_check(const int32_t *s, size_t frames, int *last) {
+    if (frames < 32) return 0;
+    for (size_t i = 0; i < 32; i++) {
+        unsigned m = ((uint32_t)s[2 * i] >> 24) & 0xff;
+        if ((m != 0x05 && m != 0xFA) || (((uint32_t)s[2 * i + 1] >> 24) & 0xff) != m) return 0;
+        if (i && m == (unsigned)*last) return 0;
+        *last = m;
+    }
+    return 1;
+}
+
+/* ---------- one stream from start to stop ---------- */
+static void run(int us, int card, struct stream st) {
+    char cap_name[32]; snprintf(cap_name, sizeof cap_name, "hw:%d,0", card);
+    snd_pcm_t *cap = NULL, *dac = NULL;
+    snd_pcm_format_t cfmt = st.slot == 2 ? SND_PCM_FORMAT_S16_LE : st.slot == 3 ? SND_PCM_FORMAT_S24_3LE : SND_PCM_FORMAT_S32_LE;
+    int out_s16 = st.slot == 2;                  /* 16-bit stays 16-bit, everything else goes out as S32 */
+    unsigned rate = st.rate;
+    /* ~5 ms periods, 16 periods in the DAC buffer; aim to keep about half of it queued */
+    snd_pcm_uframes_t per = rate / 200, cper, cbuf, dper, dbuf;
+    if (per < 64) per = 64;
+    char msg[160];
+
+    if (snd_pcm_open(&cap, cap_name, SND_PCM_STREAM_CAPTURE, SND_PCM_NONBLOCK) < 0) { logm("usbdac: can't open %s", cap_name); return; }
+    cper = per; cbuf = per * 16;
+    if (setup(cap, cfmt, rate, &cper, &cbuf) < 0) { logm("usbdac: capture setup failed (%u Hz, slot %d)", rate, st.slot); snd_pcm_close(cap); return; }
+
+    int32_t *in = malloc(cper * 8 + 64), *out = malloc(cper * 8 + 64);
+    int dop = 0, dop_last = 0, dop_seen = 0, opened_dsd = -1;
+    long target = 0; int fb = 0, prime = 1, silent = 0;
+    struct timespec t0; clock_gettime(CLOCK_MONOTONIC, &t0);
+    snd_pcm_start(cap);
+    logm("usbdac: start %u Hz, %d-bit in %d-byte slots", rate, st.bits, st.slot);
+
+    while (!quit) {
+        struct pollfd p = { .fd = us, .events = POLLIN };
+        if (poll(&p, 1, 0) > 0) {
+            struct stream nst;
+            if (uevent_read(us, &nst) && (!nst.play || nst.rate != st.rate || nst.slot != st.slot)) break;
+        }
+        int wr = snd_pcm_wait(cap, 100);
+        if (wr == 0) { if (++silent >= 15) break; continue; }   /* no data for 1.5 s: the computer stopped */
+        silent = 0;
+        snd_pcm_sframes_t n = snd_pcm_readi(cap, in, cper);
+        if (n == -EAGAIN) continue;
+        if (n < 0) { if (snd_pcm_recover(cap, n, 1) < 0) break; snd_pcm_start(cap); continue; }
+        if (n == 0) continue;
+
+        /* convert to the DAC's format */
+        if (cfmt == SND_PCM_FORMAT_S24_3LE) {
+            const uint8_t *b = (const uint8_t *)in;
+            for (long i = n * 2 - 1; i >= 0; i--)
+                out[i] = (int32_t)((uint32_t)b[3 * i] << 8 | (uint32_t)b[3 * i + 1] << 16 | (uint32_t)b[3 * i + 2] << 24);
+        } else if (!out_s16) memcpy(out, in, n * 8);
+        else memcpy(out, in, n * 4);
+
+        /* DoP detection on 24/32-bit streams (needs a few periods in a row to switch, to never mistake music) */
+        if (!out_s16) {
+            int d = dop_check(out, n, &dop_last);
+            dop_seen = d ? (dop_seen < 0 ? 1 : dop_seen + 1) : (dop_seen > 0 ? -1 : dop_seen - 1);
+            if (dop_seen >= 8) dop = 1; else if (dop_seen <= -8) dop = 0;
+        }
+        if (dop) for (long i = 0; i < n * 2; i++) ((uint16_t *)out)[i] = ((uint32_t)out[i] >> 8) & 0xffff;
+
+        /* (re)open the DAC when the mode is known or changes */
+        if (opened_dsd != dop) {
+            if (dac) { snd_pcm_drop(dac); snd_pcm_close(dac); dac = NULL; }
+            int e = dac_open(&dac);
+            if (e < 0) {
+                snprintf(msg, sizeof msg, "state=waiting\nreason=DAC in use by another source\nrate=%u\n", rate); status(msg);
+                usleep(20000); continue;         /* keep draining the gadget so the computer doesn't stall */
+            }
+            dper = per; dbuf = per * 16;
+            snd_pcm_format_t df = dop ? SND_PCM_FORMAT_DSD_U16_LE : out_s16 ? SND_PCM_FORMAT_S16_LE : SND_PCM_FORMAT_S32_LE;
+            if (setup(dac, df, rate, &dper, &dbuf) < 0) { logm("usbdac: DAC refused %s at %u", snd_pcm_format_name(df), rate); snd_pcm_close(dac); dac = NULL; break; }
+            opened_dsd = dop; prime = 1; target = 0;
+            snprintf(msg, sizeof msg, "state=playing\nformat=%s\nrate=%u\nbits=%d\n", dop ? "DSD (DoP)" : "PCM",
+                     dop ? rate * 16 : rate, dop ? 1 : st.bits);
+            status(msg);
+            logm("usbdac: DAC open as %s, %u Hz, period %lu, buffer %lu", snd_pcm_format_name(df), rate, dper, dbuf);
+        }
+
+        snd_pcm_sframes_t w = snd_pcm_writei(dac, out, n);
+        if (w < 0) { logm("usbdac: DAC xrun"); snd_pcm_recover(dac, w, 1); prime = 1; target = 0; continue; }
+        if (prime) { if (snd_pcm_avail(dac) <= (snd_pcm_sframes_t)(dbuf / 2)) { prime = 0; snd_pcm_start(dac); } continue; }
+
+        /* clock matching: total queued audio = what the DAC hasn't played + what the gadget hasn't given us */
+        snd_pcm_sframes_t dd = 0, ca = snd_pcm_avail(cap);
+        snd_pcm_delay(dac, &dd);
+        long q = dd + (ca > 0 ? ca : 0);
+        if (!target) { target = q; continue; }
+        long win = per;                              /* ~5 ms either side before acting */
+        int want = q > target + win ? -1 : q < target - win ? 1 : (q > target - win / 2 && q < target + win / 2) ? 0 : fb;
+        if (want != fb) {
+            if (want > 0) { sysw("f_minus", 0); sysw("f_plus", 1); }        /* send 0.01% faster */
+            else if (want < 0) { sysw("f_plus", 0); sysw("f_minus", 1); }   /* send 0.01% slower */
+            else { sysw("f_plus", 0); sysw("f_minus", 0); }
+            fb = want;
+        }
+    }
+
+    sysw("f_plus", 0); sysw("f_minus", 0);
+    if (dac) { snd_pcm_drain(dac); snd_pcm_close(dac); }
+    snd_pcm_close(cap);
+    sysw("f_allow", 1);                               /* tell the gadget we let go: a rate change can complete */
+    free(in); free(out);
+    status("state=idle\n");
+    logm("usbdac: stop");
+}
+
+int main(void) {
+    signal(SIGTERM, on_sig); signal(SIGINT, on_sig); signal(SIGHUP, SIG_IGN);
+    int us = uevent_open();
+    if (us < 0) { logm("usbdac: no uevent socket"); return 1; }
+    status("state=idle\n");
+    sysw("f_plus", 0); sysw("f_minus", 0); sysw("f_valid", 1); sysw("f_allow", 1);
+    struct stream st = { 0 };
+    while (!quit) {
+        struct pollfd p = { .fd = us, .events = POLLIN };
+        if (poll(&p, 1, 1000) <= 0) continue;
+        if (!uevent_read(us, &st)) continue;
+        if (!st.play) { sysw("f_allow", 1); status("state=idle\n"); continue; }
+        if (st.dsd) { logm("usbdac: native DSD alt setting isn't supported, use DoP"); status("state=idle\nreason=native DSD not supported, use DoP\n"); continue; }
+        int card = gadget_card();
+        if (card < 0 || st.rate <= 0) continue;
+        run(us, card, st);
+    }
+    status("state=off\n");
+    return 0;
+}

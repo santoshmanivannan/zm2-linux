@@ -20,6 +20,7 @@ It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPl
 - [DSEE Ultimate](#dsee-ultimate)
 - [DSD](#dsd)
 - [Power](#power)
+- [USB DAC (testing)](#usb-dac-testing)
 - [Web control](#web-control)
 - [Optimizations](#optimizations)
 - [What is and is not in this repo](#what-is-and-is-not-in-this-repo)
@@ -103,6 +104,16 @@ Bit-perfect behaviour was checked on the player with a read-only ALSA probe (`to
 Direct DC auto top-up (default `40 60 15` in `/etc/zm2/topup`): below 40% while idle, charge to 60% and return to Direct DC; below 15%, charge even while playing.
 
 ![Power](screenshots/06-power-direct-dc.png)
+
+## USB DAC (testing)
+
+The ZM2 can also be a wired USB DAC for a computer, using Sony's own USB audio function from its GPL kernel source. It sits next to the USB network link, so both work over the same cable.
+
+- `zm2ctl usbdac on` turns it on (off by default). The computer then shows an output called "ZM2".
+- PCM 44.1 to 384 kHz, 16, 24 or 32-bit, passed unchanged to the DAC's main output. DSD as DoP (what macOS players send) is unpacked to native DSD.
+- The ZM2 sets the clock: `zm2-usbdac` keeps the queue steady by asking the computer to send up to 0.01% faster or slower. Nothing is resampled.
+- The DAC is shared like any other source: if Roon or Spotify is playing, the computer waits until it stops.
+- Native DSD over USB (Sony's own Windows driver) isn't supported. Volume is set on the ZM2.
 
 ## Web control
 

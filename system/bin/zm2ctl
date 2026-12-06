@@ -200,6 +200,9 @@ case "$1 $2" in
   "dac set") case "$3" in 0|[1-9]|[1-9][0-9]|[1-9][0-9][0-9]) echo $3 > /etc/zm2/dac_standby; sync; echo ok ;; *) exit 2 ;; esac ;;
   "gain set") case "$3" in on) g=1 ;; off) g=0 ;; *) exit 2 ;; esac   # high gain: both outputs, remembered by the player app
     amixer -q -c0 cset name='headphone smaster btl gain mode' $g && amixer -q -c0 cset name='headphone smaster se gain mode' $g; echo $g > /etc/zm2/high_gain; sync; echo ok ;;
+  "usbdac get") v=off; IFS= read -r v 2>/dev/null < /etc/zm2/usb_dac; echo "usbdac=$v"; cat /run/zm2/usbdac 2>/dev/null ;;
+  "usbdac on"|"usbdac off") echo "$2" > /etc/zm2/usb_dac; sync   # the ZM2 as a USB DAC for a computer, next to the USB network link
+    /usr/local/lib/zm2/zm2-usbdac-gadget replug; echo ok ;;
   "led get") cat /etc/zm2/led 2>/dev/null || echo auto ;;
   "led set") case "$3" in auto|off) echo "$3" > /etc/zm2/led; led_apply; echo ok ;; *) exit 2 ;; esac ;;
   "led restore") led_apply ;;

@@ -60,7 +60,7 @@ while true; do
   jackstate
   if [ -e $STBY ]; then tick=1; else tick=10; fi    # deciseconds
   n=$((n+tick))
-  mode=""; IFS= read -r mode < /etc/zm2/power_mode 2>/dev/null; after=15; IFS= read -r after < /etc/zm2/dac_standby 2>/dev/null
+  mode=""; IFS= read -r mode 2>/dev/null < /etc/zm2/power_mode; after=15; IFS= read -r after 2>/dev/null < /etc/zm2/dac_standby
   case "$after" in ''|*[!0-9]*) after=15 ;; esac
   if busy; then quiet=0; [ -e $STBY ] && /usr/local/lib/zm2/zm2ctl dac wake >/dev/null
   else

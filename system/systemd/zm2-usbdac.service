@@ -1,0 +1,15 @@
+[Unit]
+Description=ZM2 USB DAC (computer -> USB -> DAC, bit-perfect)
+After=zm2-usbnet.service zm2-audio.service
+ConditionPathExists=/sys/kernel/config/usb_gadget/zm2/functions/uac2.usb0
+
+[Service]
+Environment=LD_PRELOAD=
+ExecStart=/usr/local/lib/zm2/zm2-usbdac
+Restart=on-failure
+RestartSec=2
+Nice=-15
+IOSchedulingClass=realtime
+
+[Install]
+WantedBy=multi-user.target
