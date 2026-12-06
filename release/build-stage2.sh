@@ -40,7 +40,7 @@ echo "== zm2 programs"
 mkdir -p $L/kmods $RF/usr/local/share $RF/opt/zm2-android/bin $RF/var/lib/zm2 $RF/root/android
 cp -r $S/repo $RF/usr/local/share/zm2-linux
 for f in $S/repo/system/bin/*; do install -m755 "$f" $L/; done
-install -m755 $S/relbin/zm2-ui $S/relbin/zm2-dsp $S/relbin/zm2-batd $S/relbin/zm2-slot $L/
+install -m755 $S/relbin/zm2-ui $S/relbin/zm2-dsp $S/relbin/zm2-batd $S/relbin/zm2-slot $S/relbin/zm2-usbdac $L/
 install -m644 $S/relbin/zm2-novol.so $L/
 install -m644 $S/relbin/zm2-alsa.so $L/
 install -m755 /opt/zm2-android/bin/dsee-helper $RF/opt/zm2-android/bin/

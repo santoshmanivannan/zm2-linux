@@ -1,0 +1,30 @@
+#!/bin/sh
+# Add or remove the USB audio function on the ZM2's USB gadget, following /etc/zm2/usb_dac (on/off).
+# The network function (ecm.usb0) always stays, so SSH over the cable keeps working.
+# Used at boot by zm2-usbnet, and by "zm2ctl usbdac on|off" (which re-plugs the gadget).
+G=/sys/kernel/config/usb_gadget/zm2
+[ -d $G ] || exit 0
+want=off; IFS= read -r want 2>/dev/null < /etc/zm2/usb_dac
+has=off; [ -e $G/configs/c.1/uac2.usb0 ] && has=on
+[ "$want" = on ] || want=off
+[ "$1" = apply ] || [ "$1" = replug ] || exit 2
+[ "$want" = "$has" ] && exit 0
+U=$(cat $G/UDC 2>/dev/null)
+[ -n "$U" ] && echo '' > $G/UDC 2>/dev/null
+if [ $want = on ]; then
+  mkdir -p $G/functions/uac2.usb0
+  # composite device with an audio function: announce it with an Interface Association (Misc/IAD class)
+  echo 0xEF > $G/bDeviceClass; echo 0x02 > $G/bDeviceSubClass; echo 0x01 > $G/bDeviceProtocol
+  echo "ZM2" > $G/strings/0x409/product
+  ln -s $G/functions/uac2.usb0 $G/configs/c.1/
+  systemctl start zm2-usbdac 2>/dev/null
+else
+  rm -f $G/configs/c.1/uac2.usb0
+  rmdir $G/functions/uac2.usb0 2>/dev/null
+  echo 0x00 > $G/bDeviceClass; echo 0x00 > $G/bDeviceSubClass; echo 0x00 > $G/bDeviceProtocol
+  echo "WM1ZM2-Linux" > $G/strings/0x409/product
+  systemctl stop zm2-usbdac 2>/dev/null
+fi
+[ -n "$U" ] && echo $U > $G/UDC
+sleep 2; ip link set usb0 up 2>/dev/null; ip addr replace 172.16.42.1/24 dev usb0 2>/dev/null
+exit 0

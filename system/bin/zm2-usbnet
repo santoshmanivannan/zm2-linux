@@ -13,6 +13,8 @@ if [ ! -d $G ]; then
   echo ECM > configs/c.1/strings/0x409/configuration
   ln -s functions/ecm.usb0 configs/c.1/
 fi
+# USB DAC (Sony's USB audio function) next to the network link, when switched on (zm2ctl usbdac on)
+/usr/local/lib/zm2/zm2-usbdac-gadget apply
 # bind to the real USB controller, never dummy_udc (dwc3 can appear a few seconds after us;
 # on dummy_udc the port stays "not attached" and the charger drops to USB-suspend current)
 cd $G
