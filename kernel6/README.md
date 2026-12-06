@@ -17,7 +17,7 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
 | Side buttons, hold switch, power key (gpio-keys / snvs-powerkey, names the UI expects) | done; power key needs `0001-snvs_pwrkey-trusty-snvs.patch` |
 | Display: LCDIF1 + MIPI-DSI + ST7703 (`panel-sony-icx1298.c`, port of Sony's driver), PWM backlight | driver up, UI renders; panel output being confirmed |
 | Touch (mainline cyttsp5 + `0002-cyttsp5-sentinel-and-sysinfo.patch`) | works (5 points, 720x1280, sensor flipped 180° in DT) |
-| Wi-Fi (qcacld) | todo |
+| Wi-Fi: QCA9377 SDIO with mainline `ath10k_sdio` (modules), linux-firmware `firmware-sdio-5.bin` + Sony `bdwlan30.bin` as `board.bin` | works: 5 GHz, same network setup as 5.4 |
 | Audio (cxd3778gf, SAI, FPGA) | todo, the hard part |
 | Battery gauge, charger, USB-C | todo |
 
@@ -36,6 +36,12 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
   a short press leaves the power-off request pending and the chip cuts power.
 - Touch: mainline cyttsp5 treated the controller's reset sentinel as a command reply, so later replies arrived
   one command late (zero HID descriptor / zero sysinfo, every touch dropped). The patch fixes that.
+
+- Wi-Fi firmware on the card: `/lib/firmware/ath10k/QCA9377/hw1.0/firmware-sdio-5.bin` (linux-firmware) and
+  `board.bin` (copy of Sony's `/lib/firmware/bdwlan30.bin`). ath10k is built as modules (ATH_COMMON, ATH10K,
+  ATH10K_SDIO =m) so it loads after the card's root filesystem is mounted.
+- `zm2-kmods` must only act on 5.4 kernels: a 6.12 build number matching an old 5.4 build installed that
+  build's 5.4 modules and broke Wi-Fi on the next 5.4 boot (fixed).
 
 ## Build
 
