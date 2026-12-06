@@ -35,6 +35,7 @@ while true; do
   S)
     if [ "$t" = playback_state ] || [ "$t" = gone ]; then
       if [ "$s" = playing ] || [ "$s" = buffering ]; then   # newer Soloist builds report "buffering" until audio flows
+        [ -e $R ] && [ -e /run/zm2/dac-standby ] && /usr/local/lib/zm2/zm2ctl dac wake   # wake the DAC before Spotify opens it
         rm -f $R; pending=0
         if [ $playing = 0 ]; then h=$(hwget); [ -n "$h" ] && { ctl volume "$h" >/dev/null 2>&1; sv=$h; hv=$h; }; fi
         playing=1
