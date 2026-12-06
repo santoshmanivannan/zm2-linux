@@ -106,7 +106,8 @@ def state():
                 "chip": path_chip(n, dspst), "vol": num("vol"), "limit": num("limit", 120)},
         "device": {"jack": n.get("jack", ""), "battery": num("battery"), "online": n.get("online") == "1", "batst": n.get("batst", "").replace("_", " "),
                    "ip": n.get("ip", ""), "ssid": n.get("ssid", ""), "power": (rd("/etc/zm2/power_mode").strip() or "care"),
-                   "led": (rd("/etc/zm2/led").strip() or "auto"), "gain": rd("/etc/zm2/high_gain").strip() == "1"},
+                   "led": (rd("/etc/zm2/led").strip() or "auto"), "gain": rd("/etc/zm2/high_gain").strip() == "1",
+                   "usbdac": rd("/etc/zm2/usb_dac").strip() == "on"},
         "services": services(),
         "dsp": sony(conf, dspst),
         "spotify_key": bool(re.search(r"^SOLOIST_API_KEY=.+", rd("/etc/soloist/env"), re.M)),
@@ -147,6 +148,7 @@ def act(a, v):
         n = kv(rd("/run/zm2/now")); src = keep.get(n.get("source", ""), "") if n.get("open", "0") != "0" else ""
         return bg("pure", [CTL, "pure", "on"] + ([src] if src else []), 60)
     if a == "gain" and x in ("on", "off"): rc, o = run([CTL, "gain", "set", x]); return {"ok": rc == 0}
+    if a == "usbdac" and x in ("on", "off"): return bg("usbdac", [CTL, "usbdac", x], 30)
     if a == "wifi_scan": return bg("wifi_scan", [CTL, "wifi", "scan"], 30)
     if a == "wifi_connect" and isinstance(v.get("ssid"), str) and 0 < len(v["ssid"]) <= 32:
         pw = v.get("password") or ""

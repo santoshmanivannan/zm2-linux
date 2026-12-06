@@ -235,6 +235,9 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
         <div class="item"><div class="txt">Soloist API key<small id="skey">-</small></div></div>
         <div class="item"><input class="field" id="skeyin" type="password" placeholder="Paste a new key" autocomplete="off"><button class="btn" onclick="setKey()">Save key</button></div>
       </div></div>
+      <div class="group"><h2>USB</h2><div class="list">
+        <div class="item"><div class="txt">USB DAC<small>Play from a computer over the USB cable. It shows up as WALKMAN</small></div><label class="sw"><input type="checkbox" id="usbdac" onchange="act('usbdac',this.checked?'on':'off',this)"><i></i></label></div>
+      </div></div>
     </section>
 
     <section class="page hide" id="p-snd">
@@ -360,7 +363,7 @@ function render(s){
   chain(s);
   $('sidemeta').innerHTML=(dv.ssid?`<div><span class="dot"></span>${esc(dv.ssid)}</div>`:'')+`<div>Battery ${dv.battery}%${dv.online?', USB power':''}</div>`;
   seg('power',dv.power,v=>act('power',v)); $('pm-note').textContent=PM[dv.power]||'';
-  seg('led',dv.led,v=>act('led',v)); setChk('gain',dv.gain);
+  seg('led',dv.led,v=>act('led',v)); setChk('gain',dv.gain); setChk('usbdac',dv.usbdac);
   $('batpct').textContent=dv.battery+'%'; $('bat').textContent=(dv.batst||'').replace(/^./,c=>c.toUpperCase())+(dv.online?', USB power connected':'');
   $('wifi').innerHTML=dv.ssid?`${esc(dv.ssid)}<small>${esc(dv.ip)}</small>`:'Not connected';
   $('svcs').innerHTML=s.services.map(x=>{const live=on&&n.source.toLowerCase().startsWith(x.name.slice(0,4));

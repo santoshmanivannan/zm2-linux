@@ -914,6 +914,10 @@ static void src_sw_cb(lv_event_t *e) {
     char cmd[128]; snprintf(cmd, sizeof cmd, CTL " service on %s", SRC_NAMES[i]); job_post(JOB_SERVICE, cmd);
     lv_label_set_text(src_state[i], "Starting...");
 }
+/* USB DAC: the ZM2 as a wired DAC for a computer (zm2ctl usbdac on|off; the USB network link stays) */
+static int usbdac_on(void) { char b[8] = ""; return read_file("/etc/zm2/usb_dac", b, sizeof b) > 0 && !strncmp(b, "on", 2); }
+static void usbdac_cb(lv_event_t *e) { int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    job_post(JOB_NONE, on ? CTL " usbdac on" : CTL " usbdac off"); show_overlay(on ? "USB DAC on" : "USB DAC off"); }
 static void build_sources(lv_obj_t *p) {
     col_page(p);
     for (int i = 0; i < 6; i++) {
@@ -923,6 +927,9 @@ static void build_sources(lv_obj_t *p) {
     note(p, "Only one source plays at a time. Roon Bridge, HQPlayer NAA, PGGB and Spotify download from their makers the first time you switch them on.");
     section(p, "Spotify");
     lv_obj_t *r = row2(p, "Soloist API key", "", &key_lbl); key_btn = val_btn(r, "Change", key_open_cb, NULL); key_show();
+    section(p, "USB");
+    r = row2(p, "USB DAC", "Play from a computer over the USB cable", NULL); sw_make(r, usbdac_on(), usbdac_cb, NULL);
+    note(p, "The computer lists the player as WALKMAN. Bit-perfect PCM up to 384 kHz and DSD as DoP. Set the volume on the player.");
 }
 
 /* ---- Wi-Fi screen ---- */
