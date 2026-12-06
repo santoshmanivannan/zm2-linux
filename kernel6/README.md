@@ -16,7 +16,7 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
 | CPU frequency scaling (1.2/1.6/1.8 GHz, schedutil), PMIC (CPU rail only) | done: idles at 0.85 V vs 0.95 V on 5.4 |
 | Side buttons, hold switch, power key (gpio-keys / snvs-powerkey, names the UI expects) | done; power key needs `0001-snvs_pwrkey-trusty-snvs.patch` |
 | Display: LCDIF1 + MIPI-DSI + ST7703 (`panel-sony-icx1298.c`, port of Sony's driver), PWM backlight | driver up, UI renders; panel output being confirmed |
-| Touch (mainline cyttsp5 + `0002-cyttsp5-sentinel-and-sysinfo.patch`) | controller initialises (5 points, 720x1280); being confirmed |
+| Touch (mainline cyttsp5 + `0002-cyttsp5-sentinel-and-sysinfo.patch`) | works (5 points, 720x1280, sensor flipped 180° in DT) |
 | Wi-Fi (qcacld) | todo |
 | Audio (cxd3778gf, SAI, FPGA) | todo, the hard part |
 | Battery gauge, charger, USB-C | todo |

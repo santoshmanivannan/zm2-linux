@@ -262,6 +262,11 @@
 		interrupt-parent = <&gpio1>;
 		interrupts = <9 IRQ_TYPE_LEVEL_LOW>;
 		reset-gpios = <&gpio1 10 GPIO_ACTIVE_LOW>;
+		/* the sensor is mounted rotated 180 degrees (Sony's driver flips it with cy,mt flags) */
+		touchscreen-size-x = <720>;	/* the flip needs the size: without it x becomes 0 - x */
+		touchscreen-size-y = <1280>;
+		touchscreen-inverted-x;
+		touchscreen-inverted-y;
 	};
 };
 
