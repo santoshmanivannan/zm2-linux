@@ -14,9 +14,9 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
 | 6.12 boots to the Debian system on the microSD | done |
 | microSD, eMMC, USB network, watchdog, 4 CPUs, ramoops | working |
 | CPU frequency scaling (1.2/1.6/1.8 GHz, schedutil), PMIC (CPU rail only) | done: idles at 0.85 V vs 0.95 V on 5.4 |
-| Side buttons, hold switch, power key (gpio-keys / snvs-powerkey, names the UI expects) | done |
+| Side buttons, hold switch, power key (gpio-keys / snvs-powerkey, names the UI expects) | done; power key needs `0001-snvs_pwrkey-trusty-snvs.patch` |
 | Display: LCDIF1 + MIPI-DSI + ST7703 (`panel-sony-icx1298.c`, port of Sony's driver), PWM backlight | driver up, UI renders; panel output being confirmed |
-| Touch (mainline cyttsp5) | driver up, being confirmed |
+| Touch (mainline cyttsp5 + `0002-cyttsp5-sentinel-and-sysinfo.patch`) | controller initialises (5 points, 720x1280); being confirmed |
 | Wi-Fi (qcacld) | todo |
 | Audio (cxd3778gf, SAI, FPGA) | todo, the hard part |
 | Battery gauge, charger, USB-C | todo |
@@ -31,6 +31,11 @@ kexec. A reboot or power-off brings back 5.4. The kernel log of the test boot is
   `orphan_present` flag while it runs, and if it is cut off uncleanly, 5.4 refuses to mount the card read-write
   and stays in the RAM rescue system. Fix: `e2fsck -fy` then `tune2fs -O ^orphan_file` on the card.
   `release/build-stage3.sh` now creates the filesystem without it.
+
+- Power key: the SNVS low-power registers belong to Trusty. Without the Trusty SNVS calls (`sony,trusty-snvs`)
+  a short press leaves the power-off request pending and the chip cuts power.
+- Touch: mainline cyttsp5 treated the controller's reset sentinel as a command reply, so later replies arrived
+  one command late (zero HID descriptor / zero sysinfo, every touch dropped). The patch fixes that.
 
 ## Build
 

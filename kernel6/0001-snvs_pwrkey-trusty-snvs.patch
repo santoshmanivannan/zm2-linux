@@ -1,0 +1,108 @@
+diff --git a/drivers/input/keyboard/snvs_pwrkey.c b/drivers/input/keyboard/snvs_pwrkey.c
+index 16f9490f4..ffc27f9c2 100644
+--- a/drivers/input/keyboard/snvs_pwrkey.c
++++ b/drivers/input/keyboard/snvs_pwrkey.c
+@@ -19,6 +19,27 @@
+ #include <linux/pm_wakeirq.h>
+ #include <linux/mfd/syscon.h>
+ #include <linux/regmap.h>
++#include <linux/arm-smccc.h>
++
++/*
++ * Sony NW-WM1ZM2: the SNVS LP registers belong to the secure world (Trusty). Normal-world writes to LPSR are
++ * dropped, so a button press leaves the "set power off" request (LPSR.SPO) pending and the chip cuts power.
++ * Sony's 5.4 driver reaches SNVS through Trusty's SNVS service (SMC entity 53); "sony,trusty-snvs" does the same.
++ */
++#define ZM2_SMC_NR(fn)		(0x80000000u | (53u << 24) | (fn))	/* fast call, entity 53 */
++#define ZM2_SMC_SNVS_PROBE	ZM2_SMC_NR(0)
++#define ZM2_SMC_SNVS_REGS_OP	ZM2_SMC_NR(1)
++#define ZM2_SMC_SNVS_LPCR_OP	ZM2_SMC_NR(2)
++#define ZM2_OPT_READ		0x1
++#define ZM2_OPT_WRITE		0x2
++
++static u32 zm2_smc(u32 nr, u32 a1, u32 a2, u32 a3)
++{
++	struct arm_smccc_res res;
++
++	arm_smccc_smc(nr, a1, a2, a3, 0, 0, 0, 0, &res);
++	return (u32)res.a0;
++}
+ 
+ #define SNVS_LPSR_REG		0x4C	/* LP Status Register */
+ #define SNVS_LPCR_REG		0x38	/* LP Control Register */
+@@ -41,8 +62,25 @@ struct pwrkey_drv_data {
+ 	struct timer_list check_timer;
+ 	struct input_dev *input;
+ 	bool  emulate_press;
++	bool  trusty;
+ };
+ 
++static void snvs_rd(struct pwrkey_drv_data *pd, u32 reg, u32 *val)
++{
++	if (pd->trusty)
++		*val = zm2_smc(ZM2_SMC_SNVS_REGS_OP, reg, ZM2_OPT_READ, 0);
++	else
++		regmap_read(pd->snvs, reg, val);
++}
++
++static void snvs_wr(struct pwrkey_drv_data *pd, u32 reg, u32 val)
++{
++	if (pd->trusty)
++		zm2_smc(ZM2_SMC_SNVS_REGS_OP, reg, ZM2_OPT_WRITE, val);
++	else
++		regmap_write(pd->snvs, reg, val);
++}
++
+ static void imx_imx_snvs_check_for_events(struct timer_list *t)
+ {
+ 	struct pwrkey_drv_data *pdata = from_timer(pdata, t, check_timer);
+@@ -56,7 +94,7 @@ static void imx_imx_snvs_check_for_events(struct timer_list *t)
+ 			clk_enable(pdata->clk);
+ 	}
+ 
+-	regmap_read(pdata->snvs, SNVS_HPSR_REG, &state);
++	snvs_rd(pdata, SNVS_HPSR_REG, &state);
+ 
+ 	if (pdata->clk) {
+ 		if (pdata->suspended)
+@@ -104,7 +142,7 @@ static irqreturn_t imx_snvs_pwrkey_interrupt(int irq, void *dev_id)
+ 		input_sync(input);
+ 	}
+ 
+-	regmap_read(pdata->snvs, SNVS_LPSR_REG, &lp_status);
++	snvs_rd(pdata, SNVS_LPSR_REG, &lp_status);
+ 	if (lp_status & SNVS_LPSR_SPO) {
+ 		if (pdata->emulate_press) {
+ 			/*
+@@ -124,7 +162,7 @@ static irqreturn_t imx_snvs_pwrkey_interrupt(int irq, void *dev_id)
+ 	}
+ 
+ 	/* clear SPO status */
+-	regmap_write(pdata->snvs, SNVS_LPSR_REG, SNVS_LPSR_SPO);
++	snvs_wr(pdata, SNVS_LPSR_REG, SNVS_LPSR_SPO);
+ 
+ 	if (pdata->clk)
+ 		clk_disable(pdata->clk);
+@@ -193,10 +231,20 @@ static int imx_snvs_pwrkey_probe(struct platform_device *pdev)
+ 		}
+ 	}
+ 
+-	regmap_update_bits(pdata->snvs, SNVS_LPCR_REG, SNVS_LPCR_DEP_EN, SNVS_LPCR_DEP_EN);
++	if (of_property_read_bool(np, "sony,trusty-snvs")) {
++		int r = (int)zm2_smc(ZM2_SMC_SNVS_PROBE, 0, 0, 0);
++
++		pdata->trusty = r >= 0;
++		dev_info(&pdev->dev, "Trusty SNVS service: %s (%d)\n", pdata->trusty ? "in use" : "not available", r);
++	}
++
++	if (pdata->trusty)
++		zm2_smc(ZM2_SMC_SNVS_LPCR_OP, SNVS_LPCR_DEP_EN, 1, 0);
++	else
++		regmap_update_bits(pdata->snvs, SNVS_LPCR_REG, SNVS_LPCR_DEP_EN, SNVS_LPCR_DEP_EN);
+ 
+ 	/* clear the unexpected interrupt before driver ready */
+-	regmap_write(pdata->snvs, SNVS_LPSR_REG, SNVS_LPSR_SPO);
++	snvs_wr(pdata, SNVS_LPSR_REG, SNVS_LPSR_SPO);
+ 
+ 	timer_setup(&pdata->check_timer, imx_imx_snvs_check_for_events, 0);
+ 

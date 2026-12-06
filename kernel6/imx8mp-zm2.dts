@@ -243,6 +243,7 @@
 
 /* power key (the UI looks for "powerkey") */
 &snvs_pwrkey {
+	sony,trusty-snvs;	/* clear the power-off request through Trusty, as Sony's 5.4 driver does */
 	status = "okay";
 };
 
