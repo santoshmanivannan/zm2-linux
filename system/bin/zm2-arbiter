@@ -34,7 +34,7 @@ while true; do
   case "$k" in
   S)
     if [ "$t" = playback_state ] || [ "$t" = gone ]; then
-      if [ "$s" = playing ]; then
+      if [ "$s" = playing ] || [ "$s" = buffering ]; then   # newer Soloist builds report "buffering" until audio flows
         rm -f $R; pending=0
         if [ $playing = 0 ]; then h=$(hwget); [ -n "$h" ] && { ctl volume "$h" >/dev/null 2>&1; sv=$h; hv=$h; }; fi
         playing=1
