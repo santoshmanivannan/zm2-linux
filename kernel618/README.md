@@ -15,10 +15,11 @@ credit for it goes to its author. The earlier independent 6.12 bring-up is kept 
 | Battery gauge, BQ25898 charger, USB-C (tcpm) | drivers load; battery reads 100%, charging |
 | CPU scaling 1.2/1.6/1.8 GHz | works |
 | Sony DAC card (`imx-audio-cxd3778gf`, card 0) | PCM 44.1-384 kHz and DSD64/128/256 play (digital silence, volume 0) |
-| PCM 705.6 / 768 kHz | fails with an I/O error (not yet compared with 5.4) |
-| `zm2-volume-limit` | fails: its module parameter comes from ZM2 Linux's 5.4 cxd3778gf change, not ported yet |
-| Listening test | Spotify plays through the 4.4 mm output (Dec 7 2026) |
-| Loopback (Soloist -> zm2-dsp) | 6.18 refuses a DAC-clocked loopback whose period differs from the DAC's; on 6.18 it runs on the system timer (`zm2-aloop.conf`) |
+| PCM 705.6 / 768 kHz | fails with an I/O error, same as 5.4 (the player's spec is 384 kHz PCM, DSD256) |
+| `zm2-volume-limit` | works: patch 0003 ports the volume cap, soft start and "Master Playback Volume" to Capstan's cxd3778gf driver |
+| Listening test | Spotify and AirPlay play through the 4.4 mm output (Dec 7 2026) |
+| CPU while playing Spotify with DSEE | 8.1% of 4 cores at 1.2 GHz, against 10.3% at 1.6 GHz on 5.4 (same track, 20 ms blocks) |
+| Loopback (sources -> zm2-dsp) | DAC-clocked; 6.18 requires both ends to use the DAC's block length, so every source runs in 20 ms blocks (`zm2-alsa.so`, `ZM2_ALSA_PERIOD_MS=20`) |
 | Boot timing | UI waits for the framebuffer and DAC card (display and audio are modules on 6.18) |
 
 ## ZM2 Linux additions
@@ -27,6 +28,7 @@ credit for it goes to its author. The earlier independent 6.12 bring-up is kept 
 |---|---|
 | `patches/0001-Input-cyttsp5-...` | touch: ignore the controller's reset sentinel except after launch-app, clear stale replies, retry sysinfo (without it touch fails at random boots) |
 | `patches/0002-arm64-dts-...` | backlight node named `pwm_backlight` as on Sony's tree (our scripts use that path) |
+| `patches/0003-ASoC-cxd3778gf-...` | volume cap (`zm2_volume_limit`), optional soft start and a standard "Master Playback Volume" for Roon, AirPlay, NAA and MPD |
 | `zm2.fragment` | on top of `capstan618.fragment`: version tag, iptables, /proc/kcore, schedutil, SDMA firmware dir |
 
 Boot parameter: `snd.slots=imx_cxd3778gf` keeps the DAC at ALSA card 0 (the microphone card otherwise

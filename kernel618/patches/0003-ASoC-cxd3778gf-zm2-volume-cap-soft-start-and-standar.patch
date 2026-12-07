@@ -1,0 +1,180 @@
+From 2ea37302102fa9a0b8cc47cbbefba9f8c1d93923 Mon Sep 17 00:00:00 2001
+From: zm2-linux <noreply@anthropic.com>
+Date: Mon, 7 Dec 2026 15:29:52 +0000
+Subject: [PATCH] ASoC: cxd3778gf: zm2 volume cap, soft start and standard
+ volume control
+
+Port of zm2-linux kernel/patches/0005 to 6.18: "Master Playback Volume"
+0..100 maps onto Sony's 0..zm2_volume_limit, optional soft start
+(zm2_soft_ms), change notifications for both controls. strlcpy -> strscpy.
+---
+ sound/soc/codecs/cxd3778gf/cxd3778gf.c | 119 ++++++++++++++++++++++++-
+ 1 file changed, 118 insertions(+), 1 deletion(-)
+
+diff --git a/sound/soc/codecs/cxd3778gf/cxd3778gf.c b/sound/soc/codecs/cxd3778gf/cxd3778gf.c
+index aaa1f8160..783d4a046 100644
+--- a/sound/soc/codecs/cxd3778gf/cxd3778gf.c
++++ b/sound/soc/codecs/cxd3778gf/cxd3778gf.c
+@@ -886,6 +886,88 @@ static const struct soc_enum playback_latency_enum
+ 	= SOC_ENUM_SINGLE_EXT(ARRAY_SIZE(playback_latency_value),
+ 				playback_latency_value);
+ 
++/* zm2: "Master Playback Volume" 0..100 maps onto Sony's volume 0..zm2_volume_limit,
++ * so every app's 100% stays at a safe level. Sony's "master volume" stays 0..120. */
++static int zm2_volume_limit = 80;
++module_param(zm2_volume_limit, int, 0644);
++MODULE_PARM_DESC(zm2_volume_limit, "zm2: Sony volume step reached at 100% app volume (1-120)");
++static const DECLARE_TLV_DB_SCALE(zm2_std_volume_tlv, -6000, 60, 1);
++static int zm2_limit(void) { return zm2_volume_limit < 1 ? 1 : zm2_volume_limit > MASTER_VOLUME_MAX ? MASTER_VOLUME_MAX : zm2_volume_limit; }
++static int zm2_get_std_volume(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
++{
++	int raw = 0, v;
++	cxd3778gf_get_master_volume(&raw);
++	v = (raw * 100 + zm2_limit() / 2) / zm2_limit();
++	ucontrol->value.integer.value[0] = v > 100 ? 100 : v;
++	return 0;
++}
++static int zm2_put_std_volume(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
++{
++	long v = ucontrol->value.integer.value[0];
++	struct snd_ctl_elem_value u;
++	if (v < 0) v = 0; if (v > 100) v = 100;
++	memset(&u, 0, sizeof(u));
++	u.value.integer.value[0] = (v * zm2_limit() + 50) / 100;
++	return cxd3778gf_put_master_volume_control(kcontrol, &u);
++}
++
++/* zm2: soft start. Every time a playback stream is prepared the volume starts at 0
++ * and steps up to where it was over zm2_soft_ms (0 = off). Only the hardware
++ * volume moves; the samples are untouched. A volume change during the ramp
++ * becomes the ramp's new target (or applies at once if it is lower). */
++static int zm2_soft_ms = 300;
++module_param(zm2_soft_ms, int, 0644);
++MODULE_PARM_DESC(zm2_soft_ms, "zm2: soft start ramp length in ms (0 = off)");
++#define ZM2_RAMP_STEPS 12
++static int zm2_ramp_target = -1, zm2_ramp_step;
++static DEFINE_MUTEX(zm2_ramp_lock);
++static void zm2_ramp_fn(struct work_struct *w);
++static DECLARE_DELAYED_WORK(zm2_ramp_work, zm2_ramp_fn);
++static unsigned long zm2_ramp_tick(void) { int ms = zm2_soft_ms / ZM2_RAMP_STEPS; return msecs_to_jiffies(ms < 1 ? 1 : ms); }
++static void zm2_ramp_fn(struct work_struct *w)
++{
++	int t, v, more;
++	mutex_lock(&zm2_ramp_lock);
++	t = zm2_ramp_target;
++	if (t < 0) { mutex_unlock(&zm2_ramp_lock); return; }
++	zm2_ramp_step++;
++	v = t * zm2_ramp_step / ZM2_RAMP_STEPS;          /* Sony steps are ~dB, so this is a smooth fade */
++	more = zm2_ramp_step < ZM2_RAMP_STEPS;
++	if (!more) { v = t; zm2_ramp_target = -1; }
++	mutex_unlock(&zm2_ramp_lock);
++	cxd3778gf_put_master_volume(v);
++	if (more) schedule_delayed_work(&zm2_ramp_work, zm2_ramp_tick());
++}
++static void zm2_ramp_begin(void)
++{
++	int raw = 0;
++	if (zm2_soft_ms <= 0) return;
++	mutex_lock(&zm2_ramp_lock);
++	if (zm2_ramp_target < 0) {
++		cxd3778gf_get_master_volume(&raw);
++		if (raw <= 0) { mutex_unlock(&zm2_ramp_lock); return; }
++		zm2_ramp_target = raw;
++	}
++	zm2_ramp_step = 0;
++	mutex_unlock(&zm2_ramp_lock);
++	cxd3778gf_put_master_volume(0);
++	mod_delayed_work(system_wq, &zm2_ramp_work, zm2_ramp_tick());
++}
++static void zm2_ramp_finish(void)   /* stream stopped mid-ramp: leave the volume where the user had it */
++{
++	int t;
++	cancel_delayed_work_sync(&zm2_ramp_work);
++	mutex_lock(&zm2_ramp_lock); t = zm2_ramp_target; zm2_ramp_target = -1; mutex_unlock(&zm2_ramp_lock);
++	if (t >= 0) cxd3778gf_put_master_volume(t);
++}
++static int zm2_ramp_retarget(int val)
++{
++	int cur = 0, busy;
++	mutex_lock(&zm2_ramp_lock); busy = zm2_ramp_target >= 0; if (busy) zm2_ramp_target = val; mutex_unlock(&zm2_ramp_lock);
++	if (busy) { cxd3778gf_get_master_volume(&cur); if (val < cur) cxd3778gf_put_master_volume(val); }
++	return busy;
++}
++
+ static const struct snd_kcontrol_new cxd3778gf_snd_controls[] =
+ {
+ 	/* noise_cancel */
+@@ -972,6 +1054,18 @@ static const struct snd_kcontrol_new cxd3778gf_snd_controls[] =
+ 
+ 	/* volume_and_mute */
+ 
++	/* zm2: standard name so Roon, HQPlayer NAA, MPD, AirPlay and Spotify can use
++	 * Sony's own volume (same handlers as "master volume") */
++	SOC_SINGLE_EXT_TLV(
++		"Master Playback Volume",
++		DUMMY_REG,
++		DUMMY_SFT,
++		100,
++		DUMMY_INV,
++		zm2_get_std_volume,
++		zm2_put_std_volume,
++		zm2_std_volume_tlv
++	),
+ 	SOC_SINGLE_EXT(
+ 		"master volume",
+ 		DUMMY_REG,
+@@ -1909,6 +2003,7 @@ static int cxd3778gf_icx_dai_mute(struct snd_soc_dai * dai, int mute, int stream
+ 	* dsd's mute is only release in case of dsd mute packet
+ 	*/
+ 
++	if (!mute) zm2_ramp_begin(); else zm2_ramp_finish();
+ 	cxd3778gf_put_dsd_remastering_mute(mute);
+ 
+ 	return(0) ;
+@@ -1921,6 +2016,8 @@ static int cxd3778gf_std_dai_mute(struct snd_soc_dai * dai, int mute, int stream
+ 	if(!initialized)
+ 		return(0);
+ 
++	if (!mute) zm2_ramp_begin(); else zm2_ramp_finish();
++
+ 	return(0) ;
+ }
+ 
+@@ -2330,13 +2427,33 @@ static int cxd3778gf_put_master_volume_control(
+ 
+ 	val=ucontrol->value.integer.value[0];
+ 
++	if (val <= MASTER_VOLUME_MAX && zm2_ramp_retarget(val))
++		return 1;
+ 	rv=cxd3778gf_put_master_volume(val);
+ 	if(rv<0){
+ 		back_trace();
+ 		return(rv);
+ 	}
+ 
+-	return(0);
++	/* zm2: tell listeners of the twin control that the volume moved */
++	{
++		static const char * const names[] = { "Master Playback Volume", "master volume" };
++		struct snd_card *card = snd_kcontrol_chip(kcontrol) ?
++			((struct snd_soc_component *)snd_kcontrol_chip(kcontrol))->card->snd_card : NULL;
++		int i;
++		for (i = 0; card && i < 2; i++) {
++			struct snd_ctl_elem_id id;
++			struct snd_kcontrol *k;
++			memset(&id, 0, sizeof(id));
++			id.iface = SNDRV_CTL_ELEM_IFACE_MIXER;
++			strscpy(id.name, names[i], sizeof(id.name));
++			k = snd_ctl_find_id(card, &id);
++			if (k && k != kcontrol)
++				snd_ctl_notify(card, SNDRV_CTL_EVENT_MASK_VALUE, &k->id);
++		}
++	}
++
++	return(1);
+ }
+ 
+ static int cxd3778gf_get_master_volume_control(
+-- 
+2.43.0
+
