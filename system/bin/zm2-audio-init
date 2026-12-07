@@ -54,6 +54,14 @@ busy(){ local f s
     IFS= read -r s < $f 2>/dev/null; [ -n "$s" ] && [ "$s" != closed ] && return 0
   done; return 1; }
 STBY=/run/zm2/dac-standby; rm -f $STBY; quiet=0
+# Steady CPU clock while playing: holding it at /etc/zm2/play_cpu_mhz (default 1200, 0 = off) stops the
+# frequency (and the PMIC voltage, set over I2C) from changing many times a second under the music.
+# Normal scaling returns 5 s after playback stops.
+CPUF=/sys/devices/system/cpu/cpufreq/policy0; cpu_max=""; IFS= read -r cpu_max < $CPUF/cpuinfo_max_freq 2>/dev/null; pinned=0; idle=0
+pin(){ local mhz=1200 gov=""; IFS= read -r gov < $CPUF/scaling_governor 2>/dev/null; [ "$gov" = schedutil ] || { pinned=0; return; }   # Quiet mode owns the clock
+  IFS= read -r mhz 2>/dev/null < /etc/zm2/play_cpu_mhz; case "$mhz" in ''|*[!0-9]*) mhz=1200 ;; esac
+  if [ "$1" = 1 ] && [ "$mhz" != 0 ]; then [ $pinned = 1 ] || { echo ${mhz}000 > $CPUF/scaling_max_freq 2>/dev/null; pinned=1; }
+  elif [ $pinned = 1 ] && [ -n "$cpu_max" ]; then echo $cpu_max > $CPUF/scaling_max_freq 2>/dev/null; pinned=0; fi; }
 rm -f /run/zm2/audio-tick; mkfifo /run/zm2/audio-tick; exec 9<>/run/zm2/audio-tick
 jprev=""; n=0
 while true; do
@@ -62,9 +70,9 @@ while true; do
   n=$((n+tick))
   mode=""; IFS= read -r mode 2>/dev/null < /etc/zm2/power_mode; after=15; IFS= read -r after 2>/dev/null < /etc/zm2/dac_standby
   case "$after" in ''|*[!0-9]*) after=15 ;; esac
-  if busy; then quiet=0; [ -e $STBY ] && /usr/local/lib/zm2/zm2ctl dac wake >/dev/null
+  if busy; then quiet=0; idle=0; pin 1; [ -e $STBY ] && /usr/local/lib/zm2/zm2ctl dac wake >/dev/null
   else
-    quiet=$((quiet+tick))
+    quiet=$((quiet+tick)); idle=$((idle+tick)); [ $idle -ge 50 ] && pin 0
     if [ "$mode" = directdc ] || [ "$after" = 0 ]; then quiet=0; [ -e $STBY ] && /usr/local/lib/zm2/zm2ctl dac wake >/dev/null
     elif [ ! -e $STBY ] && [ $quiet -ge $((after*10)) ]; then /usr/local/lib/zm2/zm2ctl dac standby >/dev/null; fi
   fi

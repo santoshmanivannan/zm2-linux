@@ -24,6 +24,7 @@ echo care > $RF/etc/zm2/power_mode
 cp $S/repo/system/etc/asound.conf $S/repo/system/etc/shairport-sync.conf $S/repo/system/etc/mpd.conf $S/repo/system/etc/upmpdcli.conf $S/repo/system/etc/pggb-audio-link.conf $RF/etc/
 cp $S/repo/system/etc/logind.conf.d/* $RF/etc/systemd/logind.conf.d/
 cp $S/repo/system/etc/modprobe.d/* $RF/etc/modprobe.d/
+mkdir -p $RF/etc/sysctl.d; cp $S/repo/system/etc/sysctl.d/* $RF/etc/sysctl.d/
 cp $S/repo/system/etc/journald.conf.d/* $RF/etc/systemd/journald.conf.d/
 cp $S/repo/system/systemd/zm2-*.service $RF/etc/systemd/system/
 for d in $S/repo/system/systemd/*.service.d; do [ -d "$d" ] && cp -r "$d" $RF/etc/systemd/system/; done

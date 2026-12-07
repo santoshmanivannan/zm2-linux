@@ -79,8 +79,8 @@ quiet_apply() {
     quiet_procs "$ENG_PROCS" $ENG_MASK; quiet_procs "$SRC_PROCS" $SRC_MASK
     for p in $(pgrep -f zm2-arbiter); do renice -n 5 -p $p >/dev/null 2>&1; done
     echo $OTHER_MASK > /proc/irq/default_smp_affinity
-    for i in $(awk -F: '/sai|sdma/ {gsub(/ /,"",$1); print $1}' /proc/interrupts); do echo $AUDIO_MASK > /proc/irq/$i/smp_affinity 2>/dev/null; done
-    for i in $(awk -F: '!/sai|sdma/ && $1 ~ /^ *[0-9]+$/ {gsub(/ /,"",$1); print $1}' /proc/interrupts); do echo $OTHER_MASK > /proc/irq/$i/smp_affinity 2>/dev/null; done
+    for i in $(awk -F: '/sai|sdma|audio-controller|30e10000\.dma/ {gsub(/ /,"",$1); print $1}' /proc/interrupts); do echo $AUDIO_MASK > /proc/irq/$i/smp_affinity 2>/dev/null; done
+    for i in $(awk -F: '!/sai|sdma|audio-controller|30e10000\.dma/ && $1 ~ /^ *[0-9]+$/ {gsub(/ /,"",$1); print $1}' /proc/interrupts); do echo $OTHER_MASK > /proc/irq/$i/smp_affinity 2>/dev/null; done
     echo $OTHER_MASK > /sys/devices/virtual/workqueue/cpumask 2>/dev/null
     echo 10 > /proc/sys/vm/stat_interval
   else
