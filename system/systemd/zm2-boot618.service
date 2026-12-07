@@ -1,14 +1,14 @@
 [Unit]
 Description=ZM2 Linux: switch to the 6.18 kernel
 ConditionKernelVersion=5.4.*
-DefaultDependencies=no
-After=local-fs.target
-Before=sysinit.target
-Conflicts=shutdown.target
+# needs D-Bus to raise the watchdog; nothing that touches the DAC or the screen may start before it
+Wants=dbus.service
+After=dbus.service local-fs.target
+Before=zm2-ui.service zm2-audio.service zm2-dsp.service zm2-arbiter.service zm2-usbdac.service soloist.service shairport-sync.service mpd.service upmpdcli.service roonbridge.service networkaudiod.service pggb-audio-link.service
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/lib/zm2/zm2-boot618
 
 [Install]
-WantedBy=sysinit.target
+WantedBy=multi-user.target

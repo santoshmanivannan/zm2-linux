@@ -15,7 +15,7 @@ if [ -e $M ]; then
 fi
 kexec -l $K/Image --dtb=$K/dtb --initrd=$K/initramfs.cpio.gz --command-line="$(cat $K/cmdline)" || { log "kexec load failed, staying on 5.4"; exit 0; }
 # The hardware watchdog keeps running across kexec: give 6.18 the maximum 128 s to take it over.
-busctl --address=unix:path=/run/systemd/private set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+busctl set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
   org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 128000000 || { kexec -u; log "watchdog not raised, staying on 5.4"; exit 0; }
 mkdir -p /var/lib/zm2; : > $M; sync
 log "switching to 6.18"

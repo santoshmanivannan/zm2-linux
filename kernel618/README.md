@@ -21,7 +21,9 @@ credit for it goes to its author. The earlier independent 6.12 bring-up is kept 
 | Listening test | Spotify and AirPlay play through the 4.4 mm output (Dec 7 2026) |
 | CPU while playing Spotify with DSEE | 8.1% of 4 cores at 1.2 GHz, against 10.3% at 1.6 GHz on 5.4 (same track, 20 ms blocks) |
 | Loopback (sources -> zm2-dsp) | DAC-clocked; 6.18 requires both ends to use the DAC's block length, so every source runs in 20 ms blocks (`zm2-alsa.so`, `ZM2_ALSA_PERIOD_MS=20`) |
-| Boot timing | UI waits for the framebuffer and DAC card (display and audio are modules on 6.18) |
+| Boot timing | UI waits for the framebuffer and DAC card (display and audio are modules on 6.18); UI up 6 s after 6.18 starts |
+| Default boot | 5.4 in boot_b hands over to 6.18 with kexec early in its boot (`zm2-boot618`), before the UI and audio start. If a 6.18 boot does not finish, the next boot stays on 5.4. `/etc/zm2/kernel`: `6.18` or `5.4` |
+| Power | unused clocks and power domains switched off (no `clk_ignore_unused`/`pd_ignore_unused`); GPU idles off via its driver; Bluetooth and accelerometer drivers never load |
 
 ## ZM2 Linux additions
 
