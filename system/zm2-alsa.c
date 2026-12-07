@@ -3,6 +3,9 @@
  *  2. With ZM2_ALSA_HIDE=1 (Roon Bridge, HQPlayer NAA, PGGB): show only the one best output, the DAC's
  *     first device (hw:0,0: PCM up to 768 kHz and native DSD). The DAC's other devices (standard,
  *     low-power, PCM-to-DSD), the microphone card and the loopback used by the DSP engine stay hidden.
+ *  3. With ZM2_ALSA_PERIOD_MS=<ms>: every stream on the DAC or the loopback runs in blocks of exactly that
+ *     length (rate / (1000 / ms) frames) with an 8-block buffer, whatever the program asks for. One even
+ *     cadence for every source, and Linux 6.18's DAC-clocked loopback accepts it.
  * Works when libasound is linked or loaded at run time (Roon Bridge loads it with dlopen).
  * Build on the player: gcc -O2 -shared -fPIC -o zm2-alsa.so zm2-alsa.c -ldl */
 #define _GNU_SOURCE
@@ -11,9 +14,9 @@
 #include <string.h>
 #include <sys/wait.h>
 #include <unistd.h>
-typedef struct _snd_pcm snd_pcm_t;
-typedef struct _snd_ctl snd_ctl_t;
+#include <alsa/asoundlib.h>
 #define DAC_CARD "imxaudiocxd3778"
+#define LOOP_CARD "Loopback"
 
 static void *real(const char *name) {
     void *f = dlsym(RTLD_NEXT, name);
@@ -31,8 +34,8 @@ static int dac_index(void) {
     return idx;
 }
 
-int snd_pcm_open(snd_pcm_t **pcm, const char *name, int stream, int mode) {
-    static int (*f)(snd_pcm_t **, const char *, int, int);
+int snd_pcm_open(snd_pcm_t **pcm, const char *name, snd_pcm_stream_t stream, int mode) {
+    static int (*f)(snd_pcm_t **, const char *, snd_pcm_stream_t, int);
     if (!f) f = real("snd_pcm_open");
     if (!f) return -38;   /* -ENOSYS */
     if (stream == 0 && access("/run/zm2/dac-standby", F_OK) == 0) {   /* 0 = playback */
@@ -81,4 +84,55 @@ int snd_device_name_hint(int card, const char *iface, void ***hints) {
     }
     h[o] = NULL;   /* the dropped entries stay allocated until the program exits; they are a few bytes */
     return r;
+}
+
+/* ---- 3. fixed block length on the DAC and the loopback ---- */
+static unsigned period_ms(void) {
+    const char *e = getenv("ZM2_ALSA_PERIOD_MS"); unsigned v = e ? (unsigned)atoi(e) : 0;
+    return v >= 5 && v <= 100 && 1000 % v == 0 ? v : 0;
+}
+/* is this a plain hw stream on the DAC or the loopback card? */
+static int managed(snd_pcm_t *pcm) {
+    static snd_pcm_type_t (*ty)(snd_pcm_t *); static int (*info)(snd_pcm_t *, snd_pcm_info_t *);
+    static int (*card)(const snd_pcm_info_t *); static size_t (*isz)(void); static int (*gi)(const char *);
+    if (!ty) { ty = real("snd_pcm_type"); info = real("snd_pcm_info"); card = real("snd_pcm_info_get_card"); isz = real("snd_pcm_info_sizeof"); gi = real("snd_card_get_index"); }
+    if (!period_ms() || !ty || !info || !card || !isz || !gi || ty(pcm) != SND_PCM_TYPE_HW) return 0;
+    snd_pcm_info_t *in = alloca(isz()); memset(in, 0, isz());
+    if (info(pcm, in) < 0) return 0;
+    int c = card(in);
+    return c >= 0 && (c == gi(DAC_CARD) || c == gi(LOOP_CARD));
+}
+/* the program's own block and buffer requests are ignored on managed streams (the real values are set below) */
+#define KEEP(name, T) int name(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, T v, int *dir) { \
+    static int (*f)(snd_pcm_t *, snd_pcm_hw_params_t *, T, int *); if (!f) f = real(#name); \
+    if (managed(pcm)) return 0; return f ? f(pcm, p, v, dir) : -38; }
+#define KEEPD(name, T) int name(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, T v, int dir) { \
+    static int (*f)(snd_pcm_t *, snd_pcm_hw_params_t *, T, int); if (!f) f = real(#name); \
+    if (managed(pcm)) return 0; return f ? f(pcm, p, v, dir) : -38; }
+#define KEEPV(name, T) int name(snd_pcm_t *pcm, snd_pcm_hw_params_t *p, T v) { \
+    static int (*f)(snd_pcm_t *, snd_pcm_hw_params_t *, T); if (!f) f = real(#name); \
+    if (managed(pcm)) return 0; return f ? f(pcm, p, v) : -38; }
+KEEP(snd_pcm_hw_params_set_period_size_near, snd_pcm_uframes_t *)
+KEEP(snd_pcm_hw_params_set_period_time_near, unsigned int *)
+KEEP(snd_pcm_hw_params_set_periods_near, unsigned int *)
+KEEP(snd_pcm_hw_params_set_buffer_time_near, unsigned int *)
+KEEPD(snd_pcm_hw_params_set_period_size, snd_pcm_uframes_t)
+KEEPD(snd_pcm_hw_params_set_period_time, unsigned int)
+KEEPD(snd_pcm_hw_params_set_periods, unsigned int)
+KEEPD(snd_pcm_hw_params_set_buffer_time, unsigned int)
+KEEPV(snd_pcm_hw_params_set_buffer_size_near, snd_pcm_uframes_t *)
+KEEPV(snd_pcm_hw_params_set_buffer_size, snd_pcm_uframes_t)
+
+int snd_pcm_hw_params(snd_pcm_t *pcm, snd_pcm_hw_params_t *params) {
+    static int (*f)(snd_pcm_t *, snd_pcm_hw_params_t *); static int (*rate)(const snd_pcm_hw_params_t *, unsigned *, int *);
+    static int (*sper)(snd_pcm_t *, snd_pcm_hw_params_t *, snd_pcm_uframes_t, int);
+    static int (*sbuf)(snd_pcm_t *, snd_pcm_hw_params_t *, snd_pcm_uframes_t);
+    if (!f) { f = real("snd_pcm_hw_params"); rate = real("snd_pcm_hw_params_get_rate"); sper = real("snd_pcm_hw_params_set_period_size"); sbuf = real("snd_pcm_hw_params_set_buffer_size"); }
+    if (!f) return -38;
+    unsigned r = 0; int d = 0;
+    if (managed(pcm) && rate && sper && sbuf && rate(params, &r, &d) == 0 && r) {
+        snd_pcm_uframes_t per = (snd_pcm_uframes_t)r * period_ms() / 1000;
+        if (sper(pcm, params, per, 0) == 0) sbuf(pcm, params, per * 8);
+    }
+    return f(pcm, params);
 }

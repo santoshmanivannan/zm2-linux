@@ -349,9 +349,10 @@ int main(void) {
         unsigned erate = rate * M;                 /* rate the rest of the chain runs at */
         dsp_setup(erate); unsigned orate = erate * L;
         snd_pcm_t *cap = NULL, *out = NULL;
-        if (open_pcm(&cap, "hw:Loopback,1,0", SND_PCM_STREAM_CAPTURE, f, rate, PER, 4) < 0) { usleep(100000); continue; }
         int ext = ext_clock(); if (ext) C.output3 = 0;   /* the clock comes from hw:0,0 */
-        if (open_pcm(&out, C.output3 ? "hw:0,3" : "hw:0,0", SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_S32_LE, orate, ext ? orate / 100 : orate / 20, ext ? 20 : 4) < 0) {
+        /* on the DAC clock both loopback ends must match the DAC's block length (Linux 6.18 enforces it): 20 ms */
+        if (open_pcm(&cap, "hw:Loopback,1,0", SND_PCM_STREAM_CAPTURE, f, rate, ext ? rate / 50 : PER, ext ? 8 : 4) < 0) { usleep(100000); continue; }
+        if (open_pcm(&out, C.output3 ? "hw:0,3" : "hw:0,0", SND_PCM_STREAM_PLAYBACK, SND_PCM_FORMAT_S32_LE, orate, ext ? orate / 50 : orate / 20, ext ? 8 : 4) < 0) {   /* DAC clock: 20 ms blocks, the same as every source */
             status("output busy", f, rate, orate, 0); snd_pcm_close(cap); dsee_stop(); sleep(1); continue; }
         int fb = snd_pcm_format_physical_width(f) / 8 * 2, OP = PER * M * L;
         long obuf = (long)g_last_buf, target = obuf / 2;          /* keep the DAC buffer half full */
