@@ -1,0 +1,22 @@
+#!/bin/sh
+# Start ZM2 Linux on Linux 6.18 from the 5.4 kernel in boot_b, with kexec. Runs early in the 5.4 boot.
+# /etc/zm2/kernel: 6.18 (default) or 5.4. Kernel files: /boot/zm2-618/{Image,dtb,initramfs.cpio.gz,cmdline}.
+# Fallback: a marker is left before switching and 6.18 removes it once its UI has run for 30 s
+# (zm2-boot618-ok). If 5.4 starts and still finds the marker, the last 6.18 boot did not finish
+# (a hang ends in a watchdog reset to 5.4), so this boot stays on 5.4.
+K=/boot/zm2-618; M=/var/lib/zm2/boot618-pending
+log(){ echo "zm2-boot618: $*" > /dev/kmsg; }
+want=$(cat /etc/zm2/kernel 2>/dev/null || echo 6.18)
+[ "$want" = 6.18 ] || exit 0
+for f in Image dtb initramfs.cpio.gz cmdline; do [ -s $K/$f ] || { log "$K/$f missing, staying on 5.4"; exit 0; }; done
+if [ -e $M ]; then
+  rm -f $M; sync; mkdir -p /run/zm2; echo "the last 6.18 boot did not finish" > /run/zm2/boot618-failed
+  log "the last 6.18 boot did not finish, staying on 5.4 this time"; exit 0
+fi
+kexec -l $K/Image --dtb=$K/dtb --initrd=$K/initramfs.cpio.gz --command-line="$(cat $K/cmdline)" || { log "kexec load failed, staying on 5.4"; exit 0; }
+# The hardware watchdog keeps running across kexec: give 6.18 the maximum 128 s to take it over.
+busctl --address=unix:path=/run/systemd/private set-property org.freedesktop.systemd1 /org/freedesktop/systemd1 \
+  org.freedesktop.systemd1.Manager RuntimeWatchdogUSec t 128000000 || { kexec -u; log "watchdog not raised, staying on 5.4"; exit 0; }
+mkdir -p /var/lib/zm2; : > $M; sync
+log "switching to 6.18"
+kexec -e

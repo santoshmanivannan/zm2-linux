@@ -1,0 +1,1 @@
+console=tty0 quiet loglevel=3 rdinit=/init snd.slots=imx_cxd3778gf fbcon=map:9 vt.global_cursor_default=0

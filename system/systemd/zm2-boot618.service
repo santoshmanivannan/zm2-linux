@@ -1,0 +1,14 @@
+[Unit]
+Description=ZM2 Linux: switch to the 6.18 kernel
+ConditionKernelVersion=5.4.*
+DefaultDependencies=no
+After=local-fs.target
+Before=sysinit.target
+Conflicts=shutdown.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/zm2/zm2-boot618
+
+[Install]
+WantedBy=sysinit.target
