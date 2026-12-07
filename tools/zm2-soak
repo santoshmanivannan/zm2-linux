@@ -1,0 +1,40 @@
+#!/bin/bash
+# Long-listening logger. Reads status files only; never touches audio. Log: /var/log/zm2-soak.log
+#   GAP / XRUN / CLIP / CAPERR  the zm2-dsp counter went up (checked every second), with the track playing
+#   TRACK                       Spotify track changed (checked every 5 s)
+#   KERN                        a new kernel error line
+#   STAT                        once a minute: source, rate, temperature, CPU clock, battery, DSEE worst block, buffer fill
+L=/var/log/zm2-soak.log
+SOLO="/opt/soloist/glibc/ld-linux-aarch64.so.1 --library-path /opt/soloist/glibc /opt/soloist/soloist ctl -D /var/lib/soloist"
+ts(){ printf -v T '%(%H:%M:%S)T' -1; }
+log(){ ts; echo "$T $*" >> $L; }
+kv(){ local s=" $1 " k=$2; s=${s#* $k=}; echo "${s%% *}"; }
+owner(){ local s o; s=$(grep -m1 owner_pid /proc/asound/card0/pcm0p/sub0/status 2>/dev/null); o=${s##* }
+  [ -n "$o" ] && cat /proc/$o/comm 2>/dev/null || echo idle; }
+log "START $(uname -r) quiet=$(cat /etc/zm2/quiet 2>/dev/null) power=$(cat /etc/zm2/power_mode 2>/dev/null)"
+dmesg -W -l err,crit,alert,emerg 2>/dev/null | grep --line-buffered -vE 'driver name too long' | while IFS= read -r k; do log "KERN $k"; done &
+pg=-1 px=-1 pc=-1 pe=-1 track="" n=0
+while true; do
+  IFS= read -r st < /run/zm2/dsp-stats 2>/dev/null
+  if [ -n "$st" ]; then
+    g=$(kv "$st" gaps) x=$(kv "$st" out_xruns) c=$(kv "$st" clipped) e=$(kv "$st" cap_errs)
+    if [ $pg -ge 0 ]; then
+      [ "$g" -gt "$pg" ] 2>/dev/null && log "GAP +$((g-pg)) (total $g) | $track"
+      [ "$x" -gt "$px" ] 2>/dev/null && log "XRUN +$((x-px)) (total $x) | $track"
+      [ "$c" -gt "$pc" ] 2>/dev/null && log "CLIP +$((c-pc)) (total $c) | $track"
+      [ "$e" -gt "$pe" ] 2>/dev/null && log "CAPERR +$((e-pe)) (total $e) | $track"
+    fi
+    [ "$g" -lt "$pg" ] 2>/dev/null && log "DSP restarted (counters reset)"
+    pg=$g px=$x pc=$c pe=$e
+  fi
+  if [ $((n % 5)) = 0 ]; then
+    t=$($SOLO now --json 2>/dev/null | jq -r '[(.status//""), (.item.decorations.identity.name//"")] | join(" ")' 2>/dev/null)
+    [ -n "$t" ] && [ "$t" != "$track" ] && { track=$t; log "TRACK $t"; }
+  fi
+  if [ $((n % 60)) = 0 ]; then
+    r=$(grep -m1 '^rate' /proc/asound/card0/pcm0p/sub0/hw_params 2>/dev/null); r=${r#rate: }; r=${r%% *}
+    log "STAT src=$(owner) rate=${r:-0} temp=$(( $(cat /sys/class/thermal/thermal_zone0/temp) / 1000 ))C cpu=$(( $(cat /sys/devices/system/cpu/cpufreq/policy0/scaling_cur_freq) / 1000 ))MHz bat=$(cat /sys/class/power_supply/battery/capacity)% $(cat /sys/class/power_supply/battery/status | tr ' ' _) dsee_max=$(kv "$st" dsee_max_ms)ms fill=$(kv "$st" fill)"
+  fi
+  [ $((n % 300)) = 299 ] && sync -f $L
+  n=$((n+1)); sleep 1
+done
