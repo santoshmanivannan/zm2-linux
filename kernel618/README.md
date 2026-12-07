@@ -17,7 +17,9 @@ credit for it goes to its author. The earlier independent 6.12 bring-up is kept 
 | Sony DAC card (`imx-audio-cxd3778gf`, card 0) | PCM 44.1-384 kHz and DSD64/128/256 play (digital silence, volume 0) |
 | PCM 705.6 / 768 kHz | fails with an I/O error (not yet compared with 5.4) |
 | `zm2-volume-limit` | fails: its module parameter comes from ZM2 Linux's 5.4 cxd3778gf change, not ported yet |
-| Listening test | not done yet |
+| Listening test | Spotify plays through the 4.4 mm output (Dec 7 2026) |
+| Loopback (Soloist -> zm2-dsp) | 6.18 refuses a DAC-clocked loopback whose period differs from the DAC's; on 6.18 it runs on the system timer (`zm2-aloop.conf`) |
+| Boot timing | UI waits for the framebuffer and DAC card (display and audio are modules on 6.18) |
 
 ## ZM2 Linux additions
 
