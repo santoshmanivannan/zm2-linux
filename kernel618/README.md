@@ -12,7 +12,8 @@ credit for it goes to its author. The earlier independent 6.12 bring-up is kept 
 | Boot, microSD Debian root, USB network, SSH | works |
 | Screen, backlight, touch, buttons, power key | works |
 | Wi-Fi (ath10k_sdio, QCA9377) | works |
-| Battery gauge, BQ25898 charger, USB-C (tcpm) | drivers load; battery reads 100%, charging |
+| Battery gauge, BQ25898 charger, USB-C (tcpm) | drivers load; battery reads correctly, charging |
+| Power modes (Battery, Care, Direct DC) | work: Capstan's charger has `care_mode` and `direct_dc` (our 5.4 name is `zm2_direct_dc`); `zm2ctl` and `zm2-topup` use whichever exists |
 | CPU scaling 1.2/1.6/1.8 GHz | works |
 | Sony DAC card (`imx-audio-cxd3778gf`, card 0) | PCM 44.1-384 kHz and DSD64/128/256 play (digital silence, volume 0) |
 | PCM 705.6 / 768 kHz | fails with an I/O error, same as 5.4 (the player's spec is 384 kHz PCM, DSD256) |

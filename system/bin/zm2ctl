@@ -11,6 +11,7 @@
 #   zm2ctl status            one-line summary for the UI status bar
 W="wpa_cli -i wlan0 -p /run/wpa_supplicant"
 CH=/sys/bus/i2c/devices/3-006b
+DC=$CH/zm2_direct_dc; [ -e $DC ] || DC=$CH/direct_dc   # 5.4: ours; 6.18: Capstan's (same switch)
 LED=/sys/class/leds/status
 mkdir -p /etc/zm2
 
@@ -29,7 +30,7 @@ svc_units() {
 led_apply() {
   [ -d $LED ] || return 0
   mode=$(cat /etc/zm2/led 2>/dev/null || echo auto)
-  dc=$(cat $CH/zm2_direct_dc 2>/dev/null || echo 0)
+  dc=$(cat $DC 2>/dev/null || echo 0)
   online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null || echo 0)
   if [ "$mode" = off ] || [ "$online" != 1 ]; then echo none > $LED/trigger; echo 0 > $LED/brightness
   elif [ "$dc" = 1 ]; then echo timer > $LED/trigger; echo 120 > $LED/delay_on; echo 2880 > $LED/delay_off   # slow blink: Direct DC
@@ -40,13 +41,13 @@ care_limit() { l=$(cat /etc/zm2/care_limit 2>/dev/null); case "$l" in [5-9][0-9]
 power_apply() {
   m=$(cat /etc/zm2/power_mode 2>/dev/null || echo care)
   case "$m" in
-    directdc) echo 0 > $CH/care_mode; echo 1 > $CH/zm2_direct_dc ;;
+    directdc) echo 0 > $CH/care_mode; echo 1 > $DC ;;
     care)     # Sony's lower charge voltage, plus a hard stop at the care limit (default 76%): from there USB runs the player
               echo 1 > $CH/care_mode; cap=$(cat /sys/class/power_supply/battery/capacity 2>/dev/null || echo 0)
               # switching into Care: rest the battery if it is already above the restart level (50%), so it doesn't charge from 51% to 76%
               r=$(cat /etc/zm2/care_resume 2>/dev/null || echo 50); c=$(cat /var/lib/zm2/care-charging 2>/dev/null || echo 0)
-              [ "$c" != 1 ] && [ "$cap" -gt "${r:-50}" ] && echo 1 > $CH/zm2_direct_dc || echo 0 > $CH/zm2_direct_dc ;;
-    *)        echo 0 > $CH/zm2_direct_dc; echo 0 > $CH/care_mode ;;
+              [ "$c" != 1 ] && [ "$cap" -gt "${r:-50}" ] && echo 1 > $DC || echo 0 > $DC ;;
+    *)        echo 0 > $DC; echo 0 > $CH/care_mode ;;
   esac 2>/dev/null
   led_apply
 }
@@ -181,7 +182,7 @@ case "$1 $2" in
     if [ "$3" = spotify ] && ! grep -q "^SOLOIST_API_KEY=." /etc/soloist/env 2>/dev/null; then echo "needs your Soloist API key (see README)"; else echo ok; fi ;;
   "service off") u=$(svc_units "$3") || exit 2; systemctl disable --now $u >/dev/null 2>&1; safe_vol; echo ok ;;
 
-  "power get") echo "$(cat /etc/zm2/power_mode 2>/dev/null || echo care) online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null) dc=$(cat $CH/zm2_direct_dc 2>/dev/null) care=$(cat $CH/care_mode 2>/dev/null)" ;;
+  "power get") echo "$(cat /etc/zm2/power_mode 2>/dev/null || echo care) online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null) dc=$(cat $DC 2>/dev/null) care=$(cat $CH/care_mode 2>/dev/null)" ;;
   "power set") case "$3" in battery|care|directdc) echo "$3" > /etc/zm2/power_mode; power_apply; echo ok ;; *) exit 2 ;; esac ;;
   "power restore") power_apply ;;
 

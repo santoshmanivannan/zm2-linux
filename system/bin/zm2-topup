@@ -6,7 +6,7 @@
 # /etc/zm2/topup holds "LOW HIGH FLOOR" (default 40 60 15).
 # Care mode: charging stops at the care limit (/etc/zm2/care_limit, default 76%) and USB runs the player;
 # it starts again once the battery falls to the restart level (/etc/zm2/care_resume, default 50%).
-SW=$(find /sys -name zm2_direct_dc 2>/dev/null | head -1)
+SW=$(find /sys/devices -name zm2_direct_dc 2>/dev/null | head -1); [ -n "$SW" ] || SW=$(find /sys/devices -name direct_dc -path "*006b*" 2>/dev/null | head -1)   # 6.18: Capstan's direct_dc
 [ -n "$SW" ] || exit 0
 charging=0
 playing() { for d in 0 1 2 3; do s=$(head -1 /proc/asound/card0/pcm${d}p/sub0/status 2>/dev/null); [ -n "$s" ] && [ "$s" != closed ] && return 0; done; return 1; }
