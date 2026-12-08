@@ -2,7 +2,7 @@
 # Install the zm2 system onto a Debian bookworm arm64 root (run as root on the player, or in a chroot of the card).
 # Expects the repo at the current directory and these already built (see each directory's README):
 #   ui/zm2-ui  ui/zm2-bootanim  engine/zm2-dsp  system/zm2-batd  system/zm2-slot  system/zm2-novol.so  system/zm2-alsa.so  system/zm2-usbdac
-#   modules: wlan.ko, touch/*.ko, snd-aloop.ko for your kernel build
+#   kernel: Linux 6.18 with its modules in /lib/modules and /boot/zm2-618 (see kernel618/README.md)
 # NOTE: assembled from a working, hand-built player; not yet tested on a clean card. Read it first.
 set -e
 [ -f system/install.sh ] || { echo "run from the repo root"; exit 1; }
@@ -15,7 +15,7 @@ apt-get install -y --no-install-recommends $(grep -vE '^(linux-|grub|firmware-)'
   fonts-dejavu-core fonts-wqy-zenhei systemd-timesyncd iptables jq python3 alsa-utils wpasupplicant avahi-daemon
 
 echo "== programs"
-install -d $L $L/kmods
+install -d $L
 for f in system/bin/*; do install -m755 "$f" $L/; done
 for f in ui/zm2-ui ui/zm2-bootanim engine/zm2-dsp system/zm2-batd system/zm2-slot system/zm2-usbdac; do [ -f "$f" ] && install -m755 "$f" $L/ || echo "missing $f (build it first)"; done
 [ -f system/zm2-novol.so ] && install -m644 system/zm2-novol.so $L/

@@ -2,7 +2,7 @@
 Description=ZM2 first-time setup (expand card, copy Sony files from this player's Android side)
 ConditionPathExists=!/var/lib/zm2/firstboot-done
 After=local-fs.target systemd-udevd.service
-Before=zm2-wlan.service zm2-audio.service zm2-dsp.service
+Before=wpa_supplicant@wlan0.service zm2-audio.service zm2-dsp.service
 
 [Service]
 Type=oneshot

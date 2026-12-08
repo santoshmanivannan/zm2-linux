@@ -8,7 +8,6 @@
 | `bin/zm2-audio-init` | Loads the DAC tables, follows the headphone jack, sets volume 20 at boot and when a new source takes the DAC |
 | `bin/zm2-arbiter` | Event-driven: Spotify releases the DAC 3 s after it stops; keeps Spotify's slider and the hardware volume in step |
 | `bin/zm2-topup` | Direct DC auto top-up (`/etc/zm2/topup`: LOW HIGH FLOOR) |
-| `bin/zm2-kmods` | Picks the module set that matches the running kernel |
 | `bin/zm2-usb-watch`, `bin/zm2-usbnet` | USB role swap and the USB network link (172.16.42.1) |
 | `bin/zm2-roonmeta.py`, `bin/zm2-airmeta.py` | Now-playing metadata and covers for Roon and AirPlay |
 | `bin/soloist-run`, `bin/soloist-update` | Spotify Connect launcher and updater |
