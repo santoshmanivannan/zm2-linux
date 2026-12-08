@@ -29,8 +29,14 @@ APEX=$(find /mnt/zm2s -name 'com.android.runtime*.apex' | head -1)
 [ -n "$APEX" ] && unzip -p "$APEX" apex_payload.img > $A/rt/apex_payload.img
 mkdir -p /lib/firmware /usr/share/audio_dac
 cp -a /mnt/zm2v/firmware/. /lib/firmware/ 2>/dev/null
-# Linux 6.18's ath10k Wi-Fi driver reads this player's radio calibration as board.bin (Sony names it bdwlan30.bin)
-[ -f /lib/firmware/bdwlan30.bin ] && mkdir -p /lib/firmware/ath10k/QCA9377/hw1.0 && cp /lib/firmware/bdwlan30.bin /lib/firmware/ath10k/QCA9377/hw1.0/board.bin
+# Linux 6.18's ath10k Wi-Fi driver: use this player's own radio calibration (Sony names it bdwlan30.bin) as board.bin.
+# Debian's generic board files are moved aside with dpkg-divert, so ath10k never prefers them and updates never overwrite ours.
+H=/lib/firmware/ath10k/QCA9377/hw1.0
+if [ -f /lib/firmware/bdwlan30.bin ]; then
+  mkdir -p $H
+  for f in board.bin board-2.bin; do dpkg-divert --quiet --local --rename --divert $H/$f.debian --add $H/$f 2>/dev/null || true; done
+  cp /lib/firmware/bdwlan30.bin $H/board.bin
+fi
 for t in ov_1298.tbl ov_dsd_1298.tbl tc_1298.tbl; do f=$(find /mnt/zm2v -name $t | head -1); [ -n "$f" ] && cp "$f" /usr/share/audio_dac/; done
 umount /mnt/zm2s /mnt/zm2v
 install -m755 $R/dsee/sandbox/sandbox-up.sh $R/dsee/sandbox/run-android $A/
