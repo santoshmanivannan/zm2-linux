@@ -24,6 +24,7 @@ start() {
   [ ${#psk} -ge 8 ] || { log "password must be at least 8 characters"; exit 1; }
   systemctl stop wpa_supplicant@wlan0 wpa_supplicant 2>/dev/null
   mkdir -p /run/systemd/network /run/zm2
+  umask 022   # systemd-networkd (its own user) must read this; make_conf left umask 077 on a first run
   cat > $NET <<EOF
 [Match]
 Name=wlan0
