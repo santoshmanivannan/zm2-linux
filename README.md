@@ -105,7 +105,7 @@ Bit-perfect behaviour was checked on the player with a read-only ALSA probe (`to
 
 Direct DC auto top-up (default `40 60 15` in `/etc/zm2/topup`): below 40% while idle, charge to 60% and return to Direct DC; below 15%, charge even while playing.
 
-Direct DC needs a USB-C charger, or a computer port that offers USB-C power (USB-PD). Some docks and hubs don't: on those the charger chip switches its USB input off when the port goes idle, and the player runs on its battery.
+Direct DC and charging work on USB-C chargers, computer ports and docks. Some docks offer USB-C power flagged "USB suspend supported" and then suspend the idle link, which by the letter of the USB-PD spec means the player should stop drawing power; ZM2 Linux keeps drawing what the port offered (never more), so charging and Direct DC keep working there. Ports that only offer default USB power (500 mA) still follow the suspend rule.
 
 ![Power](screenshots/06-power-direct-dc.png)
 

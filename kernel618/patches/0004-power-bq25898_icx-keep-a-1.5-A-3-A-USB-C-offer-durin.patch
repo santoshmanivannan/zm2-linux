@@ -1,0 +1,48 @@
+From 667607ba18f7d70c09842be5e018756bd4ccd332 Mon Sep 17 00:00:00 2001
+From: zm2-linux <noreply@anthropic.com>
+Date: Tue, 8 Dec 2026 11:19:28 +0000
+Subject: [PATCH] power: bq25898_icx: keep a 1.5 A / 3 A USB-C offer during USB
+ suspend (zm2_ignore_usb_suspend)
+
+Some docks advertise 5 V / 3 A with the PD 'USB suspend supported' flag and
+then suspend the idle link; the driver then cut the input to suspend level, so
+the player ran on battery while showing Charging, and Direct DC failed. With
+zm2_ignore_usb_suspend=1 (default) a 1.5 A / 3 A offer keeps its current while
+suspended; never more than the port offered; default-power ports unchanged.
+---
+ drivers/power/supply/bq25898_icx_charger.c | 12 ++++++++++++
+ 1 file changed, 12 insertions(+)
+
+diff --git a/drivers/power/supply/bq25898_icx_charger.c b/drivers/power/supply/bq25898_icx_charger.c
+index 3bdc31683..06de5cd49 100644
+--- a/drivers/power/supply/bq25898_icx_charger.c
++++ b/drivers/power/supply/bq25898_icx_charger.c
+@@ -3005,6 +3005,15 @@ static void bq25898_chg_usb_work(struct bq25898_device *bq)
+ 	bq25898_cc_new_update(bq, cc_new);
+ }
+ 
++/* ZM2 Linux: some docks offer 1.5 A or 3 A over USB-C with the "USB suspend supported" flag set and then
++ * suspend the idle USB link, which makes this driver cut the input to suspend level: no charging and no
++ * Direct DC. With this on, a 1.5 A / 3 A offer keeps its full current while the link is suspended. Never
++ * more than the port offered; default-power ports (100 / 500 mA) keep the suspend rule.
++ */
++static bool zm2_ignore_usb_suspend = true;
++module_param(zm2_ignore_usb_suspend, bool, 0644);
++MODULE_PARM_DESC(zm2_ignore_usb_suspend, "keep a 1.5 A / 3 A USB-C offer's current while the USB link is suspended");
++
+ static void bq25898_chg_usb_pd_work(struct bq25898_device *bq)
+ {	enum	bq25898_icx_pd_properties	prop;
+ 	enum	charge_config_index cc_new = CHARGE_CONFIG_NONE;
+@@ -3057,6 +3066,9 @@ static void bq25898_chg_usb_pd_work(struct bq25898_device *bq)
+ 	default:
+ 		return;
+ 	}
++	if (usb_suspend && zm2_ignore_usb_suspend &&
++	    (prop == BQ25898_ICX_PD_SINK_1R5A || prop == BQ25898_ICX_PD_SINK_3R0A))
++		usb_suspend = false;
+ 	if (usb_suspend) {
+ 		/* Down VBUS current when data link suspends.
+ 		 * See PD 7.2.4 Suspend Power Consumption and
+-- 
+2.43.0
+

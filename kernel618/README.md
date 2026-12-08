@@ -31,6 +31,7 @@ credit for it goes to its author. The earlier independent 6.12 bring-up is kept 
 |---|---|
 | `patches/0001-Input-cyttsp5-...` | touch: ignore the controller's reset sentinel except after launch-app, clear stale replies, retry sysinfo (without it touch fails at random boots) |
 | `patches/0002-arm64-dts-...` | backlight node named `pwm_backlight` as on Sony's tree (our scripts use that path) |
+| `patches/0004-power-bq25898_icx-...` | charging and Direct DC keep a 1.5 A / 3 A USB-C offer when a dock suspends the idle USB link (`zm2_ignore_usb_suspend`, default on) |
 | `patches/0003-ASoC-cxd3778gf-...` | volume cap (`zm2_volume_limit`), optional soft start and a standard "Master Playback Volume" for Roon, AirPlay, NAA and MPD |
 | `zm2.fragment` | on top of `capstan618.fragment`: version tag, iptables, /proc/kcore, schedutil, SDMA firmware dir |
 
