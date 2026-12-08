@@ -13,6 +13,13 @@ U=$(cat $G/UDC 2>/dev/null)
 [ -n "$U" ] && echo '' > $G/UDC 2>/dev/null
 if [ $want = on ]; then
   mkdir -p $G/functions/uac2.usb0
+  F=$G/functions/uac2.usb0
+  if [ -e $F/c_alt1_name ]; then   # mainline f_uac2 (Linux 6.x): one output to the player, every rate, 32-bit, no volume
+    echo 44100,48000,88200,96000,176400,192000,352800,384000 > $F/c_srate
+    echo 4 > $F/c_ssize; echo 3 > $F/c_chmask; echo 0 > $F/p_chmask
+    echo 0 > $F/c_volume_present; echo 0 > $F/c_mute_present
+    for a in function_name if_ctrl_name c_alt0_name c_alt1_name c_it_name; do echo ZM2 > $F/$a 2>/dev/null; done
+  fi
   # composite device with an audio function: announce it with an Interface Association (Misc/IAD class)
   echo 0xEF > $G/bDeviceClass; echo 0x02 > $G/bDeviceSubClass; echo 0x01 > $G/bDeviceProtocol
   echo "ZM2" > $G/strings/0x409/product

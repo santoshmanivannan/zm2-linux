@@ -111,15 +111,14 @@ Direct DC and charging work on USB-C chargers, computer ports and docks. Some do
 
 ## USB DAC
 
-The ZM2 can also be a wired USB DAC for a computer, using Sony's own USB audio function from its GPL kernel source. It sits next to the USB network link, so both work over the same cable.
+The ZM2 can also be a wired USB DAC for a computer, using the Linux USB audio gadget (UAC2). It sits next to the USB network link, so both work over the same cable.
 
-- `zm2ctl usbdac on` turns it on (off by default). The computer then shows an output called "ZM2".
-- PCM 44.1 to 384 kHz, 16, 24 or 32-bit, passed unchanged to the DAC's main output. DSD as DoP (what macOS players send) is unpacked to native DSD.
+- `zm2ctl usbdac on` turns it on (off by default), also in Settings. The computer then shows an output called "ZM2".
+- PCM 44.1 to 384 kHz, sent as 32-bit and passed unchanged to the DAC's main output (16 and 24-bit music arrives padded with zeros, so it stays bit-perfect). DSD as DoP (what macOS players send) is unpacked to native DSD.
 - The ZM2 sets the clock: `zm2-usbdac` keeps the queue steady by asking the computer to send up to 0.01% faster or slower. Nothing is resampled.
 - The DAC is shared like any other source: if Roon or Spotify is playing, the computer waits until it stops.
-- Native DSD over USB (Sony's own Windows driver) isn't supported. Volume is set on the ZM2.
-- macOS lists it as "WALKMAN" (the name Sony's USB function gives itself).
-- Tested from a Mac: PCM at every rate from 44.1 to 384 kHz (16, 24 and 32-bit) and DoP DSD64 / DSD128, no dropouts, including a 3-minute run.
+- Native DSD over USB isn't supported. There is no volume control on the computer side; volume is set on the ZM2.
+- On Linux 5.4 this used Sony's own USB audio function; on 6.18 it is the standard Linux one, with the same bridge.
 
 ## Web control
 

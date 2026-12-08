@@ -14,6 +14,11 @@
  *     other sources (Roon, PGGB, Spotify...) can use it again
  * PCM is passed bit-perfect: 16-bit as S16, 24-bit in 3 bytes widened to S32 by padding zeros, 32-bit as S32.
  *
+ * Linux 6.18 has the mainline f_uac2 instead of Sony's driver (no uevents, no f_plus/f_minus). There the
+ * bridge follows the gadget's "Capture Rate" control (0 = computer stopped, otherwise the rate it sends) and
+ * does the same 0.01% clock steps through "Capture Pitch 1000000". The gadget takes one sample size, set to
+ * 32 bits by zm2-usbdac-gadget, so every stream arrives as S32 and goes out unchanged.
+ *
  * Build on the player: gcc -O2 -Wall -o zm2-usbdac zm2-usbdac.c -lasound
  */
 #define _GNU_SOURCE
@@ -53,6 +58,41 @@ static void sysw(const char *attr, int v) {
 static void status(const char *s) {
     FILE *f = fopen(STATUS ".t", "w"); if (!f) return;
     fputs(s, f); fclose(f); rename(STATUS ".t", STATUS);
+}
+
+/* ---------- mainline f_uac2 (Linux 6.x): stream state and clock steps through ALSA controls ---------- */
+static int mainline;                       /* set when Sony's sysfs directory is absent */
+static snd_ctl_t *gctl;
+static snd_ctl_elem_value_t *rate_v, *pitch_v;
+static int ml_open(int card) {
+    char n[16]; snprintf(n, sizeof n, "hw:%d", card);
+    if (snd_ctl_open(&gctl, n, SND_CTL_NONBLOCK) < 0) { gctl = NULL; return -1; }
+    snd_ctl_subscribe_events(gctl, 1);
+    snd_ctl_elem_value_malloc(&rate_v); snd_ctl_elem_value_set_interface(rate_v, SND_CTL_ELEM_IFACE_PCM);
+    snd_ctl_elem_value_set_name(rate_v, "Capture Rate");
+    snd_ctl_elem_value_malloc(&pitch_v); snd_ctl_elem_value_set_interface(pitch_v, SND_CTL_ELEM_IFACE_PCM);
+    snd_ctl_elem_value_set_name(pitch_v, "Capture Pitch 1000000");
+    return 0;
+}
+static void ml_close(void) {
+    if (!gctl) return;
+    snd_ctl_close(gctl); gctl = NULL; snd_ctl_elem_value_free(rate_v); snd_ctl_elem_value_free(pitch_v);
+}
+static int ml_rate(void) { return gctl && snd_ctl_elem_read(gctl, rate_v) >= 0 ? (int)snd_ctl_elem_value_get_integer(rate_v, 0) : -1; }
+static int ml_events(void) {                /* how many control events are waiting (read and dropped) */
+    if (!gctl) return 0;
+    snd_ctl_event_t *e; snd_ctl_event_alloca(&e); int n = 0;
+    while (snd_ctl_read(gctl, e) > 0) n++;
+    return n;
+}
+/* clock step: +1 = 0.01% faster, -1 = 0.01% slower, 0 = nominal */
+static void clock_step(int want) {
+    if (mainline) {
+        if (!gctl) return;
+        snd_ctl_elem_value_set_integer(pitch_v, 0, 1000000 + 100 * want); snd_ctl_elem_write(gctl, pitch_v);
+    } else if (want > 0) { sysw("f_minus", 0); sysw("f_plus", 1); }
+    else if (want < 0) { sysw("f_plus", 0); sysw("f_minus", 1); }
+    else { sysw("f_plus", 0); sysw("f_minus", 0); }
 }
 
 /* ---------- stream description from the gadget's uevents ---------- */
@@ -155,10 +195,14 @@ static void run(int us, int card, struct stream st) {
     logm("usbdac: start %u Hz, %d-bit in %d-byte slots", rate, st.bits, st.slot);
 
     while (!quit) {
-        struct pollfd p = { .fd = us, .events = POLLIN };
-        if (poll(&p, 1, 0) > 0) {
-            struct stream nst;
-            if (uevent_read(us, &nst) && (!nst.play || nst.rate != st.rate || nst.slot != st.slot)) break;
+        if (mainline) {
+            if (ml_events() > 0 && ml_rate() != st.rate) break;     /* stopped or changed rate */
+        } else {
+            struct pollfd p = { .fd = us, .events = POLLIN };
+            if (poll(&p, 1, 0) > 0) {
+                struct stream nst;
+                if (uevent_read(us, &nst) && (!nst.play || nst.rate != st.rate || nst.slot != st.slot)) break;
+            }
         }
         int wr = snd_pcm_wait(cap, 100);
         if (wr == 0) { if (++silent >= 15) break; continue; }   /* no data for 1.5 s: the computer stopped */
@@ -232,15 +276,13 @@ static void run(int us, int card, struct stream st) {
         long win = per;                              /* ~5 ms either side before acting */
         int want = q > target + win ? -1 : q < target - win ? 1 : (q > target - win / 2 && q < target + win / 2) ? 0 : fb;
         if (want != fb) {
-            if (want > 0) { sysw("f_minus", 0); sysw("f_plus", 1); }        /* send 0.01% faster */
-            else if (want < 0) { sysw("f_plus", 0); sysw("f_minus", 1); }   /* send 0.01% slower */
-            else { sysw("f_plus", 0); sysw("f_minus", 0); }
+            clock_step(want);
             fb = want;
             logm("usbdac: clock %s (queue %ld, target %ld frames)", want > 0 ? "+0.01%" : want < 0 ? "-0.01%" : "nominal", q, target);
         }
     }
 
-    sysw("f_plus", 0); sysw("f_minus", 0);
+    clock_step(0);
     if (dac) { snd_pcm_drain(dac); snd_pcm_close(dac); }
     snd_pcm_close(cap);
     sysw("f_allow", 1);                               /* tell the gadget we let go: a rate change can complete */
@@ -254,6 +296,27 @@ int main(void) {
     int us = uevent_open();
     if (us < 0) { logm("usbdac: no uevent socket"); return 1; }
     status("state=idle\n");
+    mainline = access(SYSDIR, F_OK) != 0;
+    if (mainline) {
+        logm("usbdac: mainline f_uac2 (Capture Rate / Capture Pitch controls)");
+        while (!quit) {
+            if (!gctl) {
+                int c = gadget_card();
+                if (c < 0 || ml_open(c) < 0) { sleep(1); continue; }
+                clock_step(0);
+            } else {
+                struct pollfd p[4]; int np = snd_ctl_poll_descriptors(gctl, p, 4);
+                if (poll(p, np, 1000) <= 0) { if (gadget_card() < 0) ml_close(); continue; }   /* gadget removed */
+                ml_events();
+            }
+            int r = ml_rate();
+            if (r < 0) { ml_close(); continue; }
+            if (r == 0) { status("state=idle\n"); continue; }
+            struct stream s = { .play = 1, .dsd = 0, .rate = r, .bits = 32, .slot = 4 };
+            run(us, gadget_card(), s);
+        }
+        ml_close(); status("state=off\n"); return 0;
+    }
     sysw("f_plus", 0); sysw("f_minus", 0); sysw("f_valid", 1); sysw("f_allow", 1);
     struct stream st = { 0 };
     while (!quit) {
