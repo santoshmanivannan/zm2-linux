@@ -5,7 +5,7 @@ The ZM2 Linux 6.18 kernel is NXP's `lf-6.18.37-2.1.0` with the **Capstan** kerne
 patches on top. Capstan's series carries the hardware work, including Sony's audio drivers ported to 6.18;
 credit for it goes to its author. The earlier independent 6.12 bring-up is kept in `../kernel6` for reference.
 
-## Status on the NW-WM1ZM2 (kexec from Sony's 5.4, Dec 6 2026)
+## Status on the NW-WM1ZM2 (Dec 2026)
 
 | Part | State |
 |---|---|
@@ -22,7 +22,7 @@ credit for it goes to its author. The earlier independent 6.12 bring-up is kept 
 | CPU while playing Spotify with DSEE | 8.1% of 4 cores at 1.2 GHz, against 10.3% at 1.6 GHz on 5.4 (same track, 20 ms blocks) |
 | Loopback (sources -> zm2-dsp) | DAC-clocked; 6.18 requires both ends to use the DAC's block length, so every source runs in 20 ms blocks (`zm2-alsa.so`, `ZM2_ALSA_PERIOD_MS=20`) |
 | Boot timing | UI waits for the framebuffer and DAC card (display and audio are modules on 6.18); UI up 6 s after 6.18 starts |
-| Default boot | **direct from Sony's bootloader** (Dec 7 2026): `boot_b` = 6.18 Image + LZ4-legacy initramfs, `dtbo_b` and the device-tree block of `vendor_boot_b` = Capstan's cold-boot tree (M7 started by the bootloader, `clk_imx8mp.mcore_booted=1`, RPMsg audio channel up). Built by `make-direct-boot.py`, command line `cmdline-direct`. UI 5.5 s after the kernel starts. If 6.18 fails, the bootloader falls back to Android after its tries; restore slot B with fastboot. The older kexec path (`zm2-boot618`, 5.4 in `boot_b`) is kept but disabled |
+| Default boot | **direct from Sony's bootloader** (Dec 7 2026): `boot_b` = 6.18 Image + LZ4-legacy initramfs, `dtbo_b` and the device-tree block of `vendor_boot_b` = Capstan's cold-boot tree (M7 started by the bootloader, `clk_imx8mp.mcore_booted=1`, RPMsg audio channel up). Built by `make-direct-boot.py`, command line `cmdline-direct`. UI 5.5 s after the kernel starts. If 6.18 fails, the bootloader falls back to Android after its tries; restore slot B with fastboot. The kexec path used during bring-up (5.4 in `boot_b` handing over with `zm2-boot618`) was removed on Dec 8 2026 |
 | Power | unused clocks and power domains switched off (no `clk_ignore_unused`/`pd_ignore_unused`); GPU idles off via its driver; Bluetooth and accelerometer drivers never load |
 
 ## ZM2 Linux additions
@@ -49,10 +49,17 @@ KCONFIG_CONFIG=kobj/.config ARCH=arm64 linux-imx/scripts/kconfig/merge_config.sh
   linux-imx/arch/arm64/configs/imx_v8_defconfig capstan/kernel/config/capstan618.fragment zm2.fragment
 make -C linux-imx O=../kobj ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- olddefconfig
 make -C linux-imx O=../kobj ARCH=arm64 CROSS_COMPILE=aarch64-linux-gnu- -j$(nproc) \
-  Image freescale/imx8mp-icx1298.dtb modules
+  Image freescale/imx8mp-icx1298-coldboot.dtb modules
 ```
 
-Install the modules on the card (`modules_install INSTALL_MOD_PATH=... INSTALL_MOD_STRIP=1`), then from the
-running 5.4 system:
-`zm2-kexec-test Image imx8mp-icx1298.dtb initramfs.cpio.gz` (see `../kernel6/zm2-kexec-test`; add
-`snd.slots=imx_cxd3778gf` to its command line).
+Install the modules on the card (`modules_install INSTALL_MOD_PATH=... INSTALL_MOD_STRIP=1`), recompress the
+initramfs as LZ4 legacy (`zcat initramfs.cpio.gz | lz4 -l -12 > initramfs.cpio.lz4`), copy `Image`,
+`initramfs.cpio.lz4`, `imx8mp-icx1298-coldboot.dtb`, `cmdline-direct`, `make-direct-boot.py` and
+`../kernel/mkbootimg_v3.py` to `/boot/zm2-618/` on the card, and on the player run
+
+```
+python3 make-direct-boot.py Image initramfs.cpio.lz4 imx8mp-icx1298-coldboot.dtb cmdline-direct out
+```
+
+It reads the player's own `dtbo_b` and `vendor_boot_b` and writes `out/boot-618.img`, `out/dtbo-618.img` and
+`out/vendor_boot-618.img` for `boot_b`, `dtbo_b` and `vendor_boot_b`. Keep a copy of those three partitions first.

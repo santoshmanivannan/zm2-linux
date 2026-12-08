@@ -1,5 +1,7 @@
 [Unit]
 Description=ZM2 Wi-Fi driver (QCA9377)
+# Sony's driver for the 5.4 kernel; on 6.18 the kernel's own ath10k drives the chip
+ConditionKernelVersion=<6
 Before=wpa_supplicant@wlan0.service
 [Service]
 Type=oneshot
