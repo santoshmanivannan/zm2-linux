@@ -3,7 +3,8 @@
 The card image is built on a ZM2 that already runs zm2-linux on Linux 6.18 (it is a native arm64 Debian system; the
 kernel module tree of the running kernel goes into the image):
 
-1. Copy this repository to `/root/rel/stage/repo` and the built binaries (`zm2-ui`, `zm2-dsp`, `zm2-batd`, `zm2-slot`, `zm2-novol.so`) to `/root/rel/stage/relbin`.
+1. Copy this repository to `/root/rel/stage/repo` and the built binaries (`zm2-ui`, `zm2-dsp`, `zm2-batd`, `zm2-slot`, `zm2-novol.so`) to `/root/rel/stage/relbin`,
+   and build Soloist's audio shim into it: `sh release/build-shim.sh /root/rel/stage/relbin`.
 2. `build-stage1.sh`: debootstrap a clean bookworm arm64 root in `/root/rel/rootfs`.
 3. `build-stage2.sh`: packages, AirPlay 2 built from source, zm2 programs and services, then scrub (no SSH host keys, no machine id, root locked, no Wi-Fi or Spotify credentials).
    Later releases where only zm2's own files changed can run `build-refresh.sh` on the existing stage-2 root instead.

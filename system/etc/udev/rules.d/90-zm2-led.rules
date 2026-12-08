@@ -1,0 +1,2 @@
+# re-apply the LED setting (auto/off) after the charger driver changes it on plug or unplug
+SUBSYSTEM=="power_supply", ACTION=="change", RUN+="/usr/local/lib/zm2/zm2ctl led restore"

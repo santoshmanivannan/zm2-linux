@@ -1,0 +1,44 @@
+diff --git a/shim/src/stream.c b/shim/src/stream.c
+index a7e2bda..7c1953f 100644
+--- a/shim/src/stream.c
++++ b/shim/src/stream.c
+@@ -108,8 +108,14 @@ set_app_format(snd_pcm_t *pcm, snd_pcm_hw_params_t *hw,
+ {
+     snd_pcm_format_t fmt = client_format(client);
+ 
+-    if (snd_pcm_hw_params_set_format(pcm, hw, fmt) < 0)
+-        return -1;
++    if (snd_pcm_hw_params_set_format(pcm, hw, fmt) < 0) {
++        /* ZM2: raw hw device without float: convert ourselves, exactly */
++        if (fmt == SND_PCM_FORMAT_FLOAT_LE &&
++            snd_pcm_hw_params_set_format(pcm, hw, SND_PCM_FORMAT_S32_LE) == 0)
++            fmt = SND_PCM_FORMAT_S32_LE;
++        else
++            return -1;
++    }
+     *out = fmt;
+     return 0;
+ }
+diff --git a/shim/src/support.c b/shim/src/support.c
+index 5919415..79c6724 100644
+--- a/shim/src/support.c
++++ b/shim/src/support.c
+@@ -277,11 +277,13 @@ float_to_s32le(void *buf, size_t samples)
+     for (i = 0; i < samples; i++) {
+         float x = in[i];
+ 
+-        if (x > 1.f)
+-            x = 1.f;
+-        if (x < -1.f)
+-            x = -1.f;
+-        out[i] = (int32_t)lrintf(x * 2147483647.f);
++        /* ZM2: scale by exactly 2^31, so 16/24-bit sources stay bit-exact */
++        if (x >= 1.f)
++            out[i] = 2147483647;
++        else if (x <= -1.f)
++            out[i] = (int32_t)0x80000000;
++        else
++            out[i] = (int32_t)lrintf(x * 2147483648.f);
+     }
+ }
+ 

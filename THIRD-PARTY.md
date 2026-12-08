@@ -9,6 +9,7 @@
 | ui/stb_image.h | stb_image by Sean Barrett | MIT or public domain |
 | ui/fonts/zm2_font_*.c | Generated with lv_font_conv from Montserrat (Julieta Ulanovsky et al.) and Font Awesome 5 Free, as shipped in LVGL's built-in font scripts | SIL Open Font License 1.1 (Montserrat, Font Awesome fonts) |
 | ui/lv_conf.h | LVGL configuration template, modified | MIT |
+| endpoints/soloist-shim/zm2.patch | Changes to the Pulse shim from foonerd/alsa_soloist_connect (the shim itself is fetched and built by release/build-shim.sh and ships in the card image as /opt/soloist/shim/libpulse.so.0) | MIT |
 
 Not included and fetched at build or install time, under their own licenses: LVGL 9.2.2 (MIT),
 Debian packages, shairport-sync and nqptp (MIT-style), MPD and upmpdcli (GPL), DejaVu fonts,

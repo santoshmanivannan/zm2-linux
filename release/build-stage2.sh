@@ -43,6 +43,7 @@ for f in $S/repo/system/bin/*; do install -m755 "$f" $L/; done
 install -m755 $S/relbin/zm2-ui $S/relbin/zm2-dsp $S/relbin/zm2-batd $S/relbin/zm2-slot $S/relbin/zm2-usbdac $L/
 install -m644 $S/relbin/zm2-novol.so $L/
 install -m644 $S/relbin/zm2-alsa.so $L/
+mkdir -p $RF/opt/soloist/shim; install -m755 $S/relbin/libpulse.so.0 $RF/opt/soloist/shim/; ln -sf libpulse.so.0 $RF/opt/soloist/shim/libpulse.so   # Soloist audio shim (release/build-shim.sh)
 install -m755 /opt/zm2-android/bin/dsee-helper $RF/opt/zm2-android/bin/
 mkdir -p $RF/lib/modules; cp -a /lib/modules/$(uname -r) $RF/lib/modules/   # kernel module tree for this kernel build (GPL)
 ln -sf /bin/busybox $L/busybox
@@ -57,6 +58,7 @@ echo care > $RF/etc/zm2/power_mode
 cp $S/repo/system/etc/asound.conf $S/repo/system/etc/shairport-sync.conf $S/repo/system/etc/mpd.conf $S/repo/system/etc/upmpdcli.conf $S/repo/system/etc/pggb-audio-link.conf $RF/etc/
 cp $S/repo/system/etc/logind.conf.d/* $RF/etc/systemd/logind.conf.d/
 cp $S/repo/system/etc/modprobe.d/* $RF/etc/modprobe.d/
+mkdir -p $RF/etc/udev/rules.d; cp $S/repo/system/etc/udev/rules.d/* $RF/etc/udev/rules.d/
 mkdir -p $RF/etc/sysctl.d; cp $S/repo/system/etc/sysctl.d/* $RF/etc/sysctl.d/
 cp $S/repo/system/etc/journald.conf.d/* $RF/etc/systemd/journald.conf.d/
 cp $S/repo/system/etc/avahi/avahi-daemon.conf $RF/etc/avahi/

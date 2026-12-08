@@ -14,6 +14,7 @@ for f in $S/repo/system/bin/*; do install -m755 "$f" $L/; done
 install -m755 $S/relbin/zm2-ui $S/relbin/zm2-dsp $S/relbin/zm2-batd $S/relbin/zm2-slot $S/relbin/zm2-usbdac $L/
 install -m644 $S/relbin/zm2-novol.so $L/
 install -m644 $S/relbin/zm2-alsa.so $L/
+mkdir -p $RF/opt/soloist/shim; install -m755 $S/relbin/libpulse.so.0 $RF/opt/soloist/shim/; ln -sf libpulse.so.0 $RF/opt/soloist/shim/libpulse.so   # Soloist audio shim (release/build-shim.sh)
 install -m755 $S/relbin/dsee-helper $RF/opt/zm2-android/bin/
 install -m755 $S/repo/tools/zm2-shot.py $RF/usr/local/bin/zm2-shot
 mkdir -p $RF/usr/local/share/zm2-web; install -m644 $S/repo/web/zm2-web.py $S/repo/web/index.html $RF/usr/local/share/zm2-web/
@@ -33,6 +34,7 @@ echo care > $RF/etc/zm2/power_mode
 cp $S/repo/system/etc/asound.conf $S/repo/system/etc/shairport-sync.conf $S/repo/system/etc/mpd.conf $S/repo/system/etc/upmpdcli.conf $S/repo/system/etc/pggb-audio-link.conf $RF/etc/
 cp $S/repo/system/etc/logind.conf.d/* $RF/etc/systemd/logind.conf.d/
 cp $S/repo/system/etc/modprobe.d/* $RF/etc/modprobe.d/
+mkdir -p $RF/etc/udev/rules.d; cp $S/repo/system/etc/udev/rules.d/* $RF/etc/udev/rules.d/
 mkdir -p $RF/etc/sysctl.d; cp $S/repo/system/etc/sysctl.d/* $RF/etc/sysctl.d/
 cp $S/repo/system/etc/journald.conf.d/* $RF/etc/systemd/journald.conf.d/
 for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$'); do   # services no longer in the repository
