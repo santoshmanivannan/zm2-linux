@@ -18,6 +18,15 @@ install -m755 $S/relbin/dsee-helper $RF/opt/zm2-android/bin/
 install -m755 $S/repo/tools/zm2-shot.py $RF/usr/local/bin/zm2-shot
 mkdir -p $RF/usr/local/share/zm2-web; install -m644 $S/repo/web/zm2-web.py $S/repo/web/index.html $RF/usr/local/share/zm2-web/
 
+echo "== kernel modules and packages for the running kernel"
+rm -rf $RF/lib/modules; mkdir -p $RF/lib/modules; cp -a /lib/modules/$(uname -r) $RF/lib/modules/   # kernel module tree for this kernel build (GPL)
+rm -rf $L/kmods $L/touch $L/wlan.ko $L/zm2-kmods                                                   # 5.4 only
+grep -q non-free-firmware $RF/etc/apt/sources.list || sed -i 's/ main contrib$/ main contrib non-free-firmware/' $RF/etc/apt/sources.list
+mv $RF/etc/resolv.conf $RF/etc/resolv.conf.zm2keep; cp /etc/resolv.conf $RF/etc/resolv.conf
+C apt-get update -q >/dev/null
+C apt-get install -y -q --no-install-recommends -o Dpkg::Options::=--force-confold hostapd firmware-atheros >/dev/null
+rm -f $RF/etc/resolv.conf; mv $RF/etc/resolv.conf.zm2keep $RF/etc/resolv.conf
+
 echo "== configuration (repository defaults)"
 find $RF/etc/zm2 -maxdepth 1 -type f -delete; cp $S/repo/system/etc/zm2/* $RF/etc/zm2/
 echo care > $RF/etc/zm2/power_mode
@@ -26,9 +35,11 @@ cp $S/repo/system/etc/logind.conf.d/* $RF/etc/systemd/logind.conf.d/
 cp $S/repo/system/etc/modprobe.d/* $RF/etc/modprobe.d/
 mkdir -p $RF/etc/sysctl.d; cp $S/repo/system/etc/sysctl.d/* $RF/etc/sysctl.d/
 cp $S/repo/system/etc/journald.conf.d/* $RF/etc/systemd/journald.conf.d/
+for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$'); do   # services no longer in the repository
+  [ -e $S/repo/system/systemd/$u ] || { C systemctl disable $u >/dev/null 2>&1; rm -f $RF/etc/systemd/system/$u; }; done
 cp $S/repo/system/systemd/zm2-*.service $RF/etc/systemd/system/
 for d in $S/repo/system/systemd/*.service.d; do [ -d "$d" ] && cp -r "$d" $RF/etc/systemd/system/; done
-for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$' | grep -v '^zm2-web'); do C systemctl enable $u >/dev/null 2>&1 || echo "enable $u failed"; done
+for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$' | grep -vE '^zm2-(web|hostapd)'); do C systemctl enable $u >/dev/null 2>&1 || echo "enable $u failed"; done
 C systemctl disable zm2-web zm2-bootanim >/dev/null 2>&1 || true
 C systemctl mask systemd-backlight@backlight:pwm_backlight.service systemd-binfmt.service >/dev/null 2>&1 || true
 

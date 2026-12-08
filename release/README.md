@@ -1,6 +1,7 @@
 # Building the release image
 
-The card image is built on a ZM2 that already runs zm2-linux (it is a native arm64 Debian system):
+The card image is built on a ZM2 that already runs zm2-linux on Linux 6.18 (it is a native arm64 Debian system; the
+kernel module tree of the running kernel goes into the image):
 
 1. Copy this repository to `/root/rel/stage/repo` and the built binaries (`zm2-ui`, `zm2-dsp`, `zm2-batd`, `zm2-slot`, `zm2-novol.so`) to `/root/rel/stage/relbin`.
 2. `build-stage1.sh`: debootstrap a clean bookworm arm64 root in `/root/rel/rootfs`.
@@ -8,6 +9,13 @@ The card image is built on a ZM2 that already runs zm2-linux (it is a native arm
    Later releases where only zm2's own files changed can run `build-refresh.sh` on the existing stage-2 root instead.
 4. `build-stage3.sh`: pack into `zm2-linux-card.img` (one ext4 partition labelled `ZM2ROOT`).
 
-Nothing from Sony and no vendor endpoint binaries go into the image. On first boot `zm2-firstboot` grows the card and copies
-Sony's firmware, DAC tables and the DSEE sandbox images from the player's own Android partitions. `boot.img` is the
-kernel from `kernel/` with a busybox-only initramfs.
+5. Boot images, from the kernel kit in `/boot/zm2-618` (see `kernel618/README.md`):
+   `cd /boot/zm2-618 && python3 make-direct-boot.py Image initramfs.cpio.lz4 imx8mp-icx1298-coldboot.dtb cmdline-direct /root/rel --release`,
+   then publish `boot-618.img` as `boot.img` and `dtbo-618.img` as `dtbo.img`. Users flash `boot_b` and `dtbo_b`;
+   the bootloader takes the device tree from `dtbo`, so `vendor_boot` stays Sony's and is never touched.
+
+Nothing from Sony and no vendor endpoint binaries go into the image. On first boot `zm2-firstboot` grows the card, copies
+Sony's firmware (Wi-Fi calibration, DAC and FPGA firmware), DAC tables and the DSEE sandbox images from the player's own
+Android partitions, and restarts once so the Wi-Fi and DAC drivers load with them. `boot.img` is Linux 6.18 (NXP
+lf-6.18 with Capstan's patches and ours, see `kernel618/`) with a busybox-only initramfs; `dtbo.img` holds the 6.18
+device tree only.

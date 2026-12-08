@@ -8,15 +8,15 @@ for m in proc sys dev dev/pts; do mountpoint -q $RF/$m || mount --bind /$m $RF/$
 cp /etc/resolv.conf $RF/etc/resolv.conf.zm2tmp && mv $RF/etc/resolv.conf.zm2tmp $RF/etc/resolv.conf
 C(){ chroot $RF /usr/bin/env DEBIAN_FRONTEND=noninteractive LC_ALL=C "$@"; }
 
-echo "== apt sources (Debian + security updates; upmpdcli from its author's repository)"
-printf 'deb http://deb.debian.org/debian bookworm main contrib\ndeb http://deb.debian.org/debian bookworm-updates main contrib\ndeb http://deb.debian.org/debian-security/ bookworm-security main contrib\n' > $RF/etc/apt/sources.list
+echo "== apt sources (Debian + security updates + firmware; upmpdcli from its author's repository)"
+printf 'deb http://deb.debian.org/debian bookworm main contrib non-free-firmware\ndeb http://deb.debian.org/debian bookworm-updates main contrib non-free-firmware\ndeb http://deb.debian.org/debian-security/ bookworm-security main contrib non-free-firmware\n' > $RF/etc/apt/sources.list
 mkdir -p $RF/usr/share/keyrings $RF/etc/apt/sources.list.d
 C sh -c 'curl -sSfL -o /usr/share/keyrings/lesbonscomptes.gpg https://www.lesbonscomptes.com/pages/lesbonscomptes.gpg' || cp /usr/share/keyrings/lesbonscomptes.gpg $RF/usr/share/keyrings/
 echo 'deb [signed-by=/usr/share/keyrings/lesbonscomptes.gpg] http://www.lesbonscomptes.com/upmpdcli/downloads/raspbian/ bookworm main' > $RF/etc/apt/sources.list.d/upmpdcli.list
 
 echo "== packages"
 C apt-get update -q
-C apt-get install -y -q --no-install-recommends -o Dpkg::Options::=--force-confold mpd upmpdcli python3-pip \
+C apt-get install -y -q --no-install-recommends -o Dpkg::Options::=--force-confold mpd upmpdcli python3-pip hostapd firmware-atheros \
   build-essential git autoconf automake libtool pkg-config libpopt-dev libconfig-dev libasound2-dev libavahi-client-dev libssl-dev \
   libsoxr-dev libplist-dev libplist-utils libsodium-dev libavutil-dev libavcodec-dev libavformat-dev uuid-dev libgcrypt20-dev libglib2.0-dev xxd
 C pip3 install -q --break-system-packages roonapi
@@ -72,7 +72,7 @@ cp $S/repo/system/systemd/roonbridge.service $S/repo/system/systemd/soloist.serv
 printf 'PasswordAuthentication no\nKbdInteractiveAuthentication no\nPermitRootLogin prohibit-password\n' > $RF/etc/ssh/sshd_config.d/zm2.conf
 
 echo "== services"
-for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$' | grep -v '^zm2-web'); do C systemctl enable $u >/dev/null 2>&1 || echo "enable $u failed"; done
+for u in $(ls $RF/etc/systemd/system/ | grep -E '^zm2-.*\.service$' | grep -vE '^zm2-(web|hostapd)'); do C systemctl enable $u >/dev/null 2>&1 || echo "enable $u failed"; done
 C systemctl enable systemd-networkd systemd-resolved systemd-timesyncd avahi-daemon ssh nqptp shairport-sync wpa_supplicant@wlan0 >/dev/null 2>&1 || true
 C systemctl disable mpd upmpdcli zm2-bootanim >/dev/null 2>&1 || true   # boot animation needs the player's own animation file
 C systemctl set-default multi-user.target >/dev/null

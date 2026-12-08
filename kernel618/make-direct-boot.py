@@ -12,11 +12,14 @@ The initramfs must be LZ4 legacy (`zcat irfs.cpio.gz | lz4 -l -12`): the bootloa
 (LZ4 legacy) in front of ours, and 6.18 cannot decode an LZ4 stream followed by gzip ("Initramfs unpacking failed:
 Decoding failed", then "Unable to mount root fs"). 5.4 tolerates gzip there; 6.18 does not.
 
-usage: make-direct-boot.py IMAGE INITRAMFS DTB CMDLINE_FILE OUT_DIR
+usage: make-direct-boot.py IMAGE INITRAMFS DTB CMDLINE_FILE OUT_DIR [--release]
+  --release: only boot-618.img and dtbo-618.img (no vendor_boot image: that one holds Sony's vendor ramdisk).
+  The bootloader takes the device tree from dtbo, so boot + dtbo are all a release install needs.
 """
 import hashlib, os, struct, sys, subprocess
 
 img, rd, dtbf, cmdf, out = sys.argv[1:6]
+release = "--release" in sys.argv[6:]
 P = "/dev/disk/by-partlabel/"
 here = os.path.dirname(os.path.abspath(__file__))
 dtb = open(dtbf, "rb").read()
@@ -45,22 +48,28 @@ new += dtb * cnt
 open(os.path.join(out, "dtbo-618.img"), "wb").write(new)
 
 # vendor_boot: keep header, vendor ramdisk and command line; replace the device tree block
-v = open(P + "vendor_boot_b", "rb").read()
-assert v[:8] == b"VNDRBOOT" and struct.unpack("<I", v[8:12])[0] == 3
-page = struct.unpack("<I", v[12:16])[0]
-rsz = struct.unpack("<I", v[24:28])[0]
-hsz, dsz = struct.unpack("<II", v[2096:2104])
-r = lambda x: (x + page - 1) // page * page
-doff = r(hsz) + r(rsz)
-old = v[doff:doff + dsz]
-assert old[:4] == b"\xd0\x0d\xfe\xed"
-ndtb = dtb * cnt   # same number of trees as Sony's (one per board revision)
-nv = bytearray(v[:doff]) + ndtb
-nv[2100:2104] = struct.pack("<I", len(ndtb))
-nv += b"\0" * ((-len(nv)) % page)
-open(os.path.join(out, "vendor_boot-618.img"), "wb").write(nv)
+outs = ["boot-618.img", "dtbo-618.img"]
+if release:
+    v = None
+else:
+    v = open(P + "vendor_boot_b", "rb").read()
+    outs.append("vendor_boot-618.img")
+if v is not None:
+    assert v[:8] == b"VNDRBOOT" and struct.unpack("<I", v[8:12])[0] == 3
+    page = struct.unpack("<I", v[12:16])[0]
+    rsz = struct.unpack("<I", v[24:28])[0]
+    hsz, dsz = struct.unpack("<II", v[2096:2104])
+    r = lambda x: (x + page - 1) // page * page
+    doff = r(hsz) + r(rsz)
+    old = v[doff:doff + dsz]
+    assert old[:4] == b"\xd0\x0d\xfe\xed"
+    ndtb = dtb * cnt   # same number of trees as Sony's (one per board revision)
+    nv = bytearray(v[:doff]) + ndtb
+    nv[2100:2104] = struct.pack("<I", len(ndtb))
+    nv += b"\0" * ((-len(nv)) % page)
+    open(os.path.join(out, "vendor_boot-618.img"), "wb").write(nv)
 
-for f in ("boot-618.img", "dtbo-618.img", "vendor_boot-618.img"):
+for f in outs:
     b = open(os.path.join(out, f), "rb").read()
     print(f, len(b), hashlib.sha256(b).hexdigest()[:16])
 print("device tree", len(dtb), "x", cnt, hashlib.sha256(dtb).hexdigest()[:16])
