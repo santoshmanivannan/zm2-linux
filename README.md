@@ -144,6 +144,7 @@ None of these change the audio data. The aim is a quiet, steady machine feeding 
 | Fixed block size | Every source runs in 20 ms blocks with a 160 ms buffer at every rate (`zm2-alsa.so`, `ZM2_ALSA_PERIOD_MS=20`), so the DSP path, the loopback and the DAC all move in the same steps |
 | Real-time | Engine and DSEE at SCHED_FIFO with memory locked; forced interruptions of DSEE went from tens of thousands per session to a handful |
 | DAC-clocked loopback | The loopback between the streaming apps and the engine runs on the DAC's own clock, so the DSP path needs no rate correction |
+| Automatic direct path | When DSEE and every effect are off, Spotify, AirPlay and UPnP go straight to the DAC: no loopback, no engine. Switching anything on puts the engine back in the path (from the next track or restart of that source) |
 | Event-driven services | Spotify watcher and jack/volume watcher rewritten without polling; program launches during playback went from ~14/s to ~1/s |
 | Unused hardware off | Bluetooth and the accelerometer never load; the kernel powers down the video, NPU, camera, HDMI and PCIe blocks; the GPU idles off |
 | Misc | Journal in RAM, Wi-Fi power save off, errors-only kernel console, NTP via systemd-timesyncd |

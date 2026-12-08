@@ -103,11 +103,20 @@ DIRECT=imxaudiocxd3778; LOOP=Loopback
 dsp_set() { touch $DSPC; grep -v "^$1=" $DSPC > $DSPC.t; echo "$1=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; true; }
 ROUTES=/etc/zm2/routes   # per source: dsp or pure. Roon picks its own output; HQPlayer and PGGB are always pure
 route_of() { r=$(sed -n "s/^$1=//p" $ROUTES 2>/dev/null); [ -n "$r" ] && echo $r || case $1 in spotify|airplay) echo dsp ;; *) echo pure ;; esac; }
-dsp_route() {   # write the ALSA aliases. alsa-lib rereads asound.conf on the next open: no restarts
+needs_dsp() {   # could anything in zm2-dsp change the audio? (the engine's own rules from dsp.conf; with none of it, it only copies)
+  awk -F= '$1=="dsee"{d=($2+0!=0)} $1=="dcpl"{c=($2~/^[ab]_(low|std|high)$/)} $1=="dynnorm"{n=($2+0!=0)}
+    $1=="vinyl"{v=($2~/^(standard|arm|turntable|surface)$/)} $1=="preamp"{p=($2+0!=0)} $1=="eq"{e=1}
+    $1=="crossfeed"{x=($2+0!=0)} $1=="widen"{w=($2+0!=0)} $1=="upsample"{u=($2~/^(2|4|8)$/)}
+    $1=="tube"{t=($2~/^(warm|triode|pentode)$/)} $1=="output"{o=($2=="dev3")}
+    END{exit !(d||c||n||v||p||e||x||w||u||t||o)}' $DSPC 2>/dev/null
+}
+dsp_route() {   # write the ALSA aliases. alsa-lib rereads asound.conf on the next open: no restarts.
+  # A source set to dsp still goes straight to the DAC while nothing in the DSP would change its audio.
   f=/etc/asound.conf; touch $f
   sed -i '/^# zm2-route begin/,/^# zm2-route end/d' $f
   { echo '# zm2-route begin (managed by zm2ctl)'
-    for s in spotify airplay upnp; do [ "$(route_of $s)" = dsp ] && c=Loopback || c=imxaudiocxd3778; echo "pcm.zm2-$s { type hw card \"$c\" device 0 }"; done
+    nd=0; needs_dsp && nd=1
+    for s in spotify airplay upnp; do [ "$(route_of $s)" = dsp ] && [ $nd = 1 ] && c=Loopback || c=imxaudiocxd3778; echo "pcm.zm2-$s { type hw card \"$c\" device 0 }"; done
     echo 'pcm.zm2out { type hw card "imxaudiocxd3778" device 0 }'
     echo 'ctl.zm2out { type hw card "imxaudiocxd3778" }'
     echo '# zm2-route end'; } >> $f
@@ -118,7 +127,7 @@ eq_load() {     # AutoEQ ParametricEQ.txt -> eq= lines + preamp
   awk '/^Preamp:/ {print "preamp=" $2}
        /^Filter/ && $3=="ON" {t=($4=="LSC"||$4=="LS")?"ls":($4=="HSC"||$4=="HS")?"hs":"pk"; f=g=q=""
          for(i=5;i<=NF;i++){if($i=="Fc")f=$(i+1); if($i=="Gain")g=$(i+1); if($i=="Q")q=$(i+1)} print "eq=" t "," f "," g "," (q==""?0.707:q)}' "$1" >> $DSPC.t
-  echo "eqname=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; true
+  echo "eqname=$2" >> $DSPC.t; mv $DSPC.t $DSPC; sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; dsp_route; true
 }
 
 
@@ -241,7 +250,8 @@ case "$1 $2" in
 
   "dsp get") cat $DSPC 2>/dev/null; for s in spotify airplay upnp; do echo "route_$s=$(route_of $s)"; done; echo "enabled=$(systemctl is-enabled zm2-dsp 2>/dev/null)"; cat /run/zm2/dsp 2>/dev/null; ls /etc/zm2/eq 2>/dev/null | sed 's/^/preset=/'
     if [ -d $PS ]; then echo pure=on; for k in $PURE_KEYS; do v=$(cat $PS/$k 2>/dev/null); [ -n "$v" ] && [ "$v" != - ] && echo "$k=$v"; done; else echo pure=off; fi ;;
-  "route get") for s in spotify airplay upnp; do echo "route_$s=$(route_of $s)"; done ;;
+  "route get") for s in spotify airplay upnp; do echo "route_$s=$(route_of $s)"; done
+    needs_dsp && echo "path=dsp" || echo "path=direct (nothing in the DSP would change the audio)" ;;
   "route set") case "$3" in spotify|airplay|upnp) ;; *) exit 2 ;; esac; case "$4" in dsp|pure) ;; *) exit 2 ;; esac
     touch $ROUTES; grep -v "^$3=" $ROUTES > $ROUTES.t; echo "$3=$4" >> $ROUTES.t; mv $ROUTES.t $ROUTES; dsp_route; echo ok ;;
   "dsp on")  systemctl enable --now zm2-dsp >/dev/null 2>&1; dsp_route; echo ok ;;
@@ -251,18 +261,18 @@ case "$1 $2" in
     sed -i "s|^\\(\\s*device \\)\"zm2out\"|\\1\"zm2-upnp\"|; s|^\\(\\s*device \\)\"hw:CARD=[^\"]*\"|\\1\"zm2-upnp\"|" /etc/mpd.conf
     dsp_route; systemctl enable --now zm2-dsp >/dev/null 2>&1
     for u in soloist shairport-sync mpd; do systemctl is-active -q $u && systemctl restart $u; done; echo ok ;;
-  "dsp set") case "$3" in output|upsample|crossfeed|tube|preamp|dsee|dsee_mult|dsee_drx|headroom|hint_spotify|hint_airplay|hint_upnp) dsp_set "$3" "$4"; echo ok ;;
-    dcpl) case "$4" in off|a_low|a_std|a_high|b_low|b_std|b_high) dsp_set dcpl "$4"; echo ok ;; *) exit 2 ;; esac ;;
-    dynnorm) case "$4" in 0|1) dsp_set dynnorm "$4"; echo ok ;; *) exit 2 ;; esac ;;
-    vinyl) case "$4" in off|standard|arm|turntable|surface) dsp_set vinyl "$4"; echo ok ;; *) exit 2 ;; esac ;;
+  "dsp set") case "$3" in output|upsample|crossfeed|tube|preamp|dsee|dsee_mult|dsee_drx|headroom|hint_spotify|hint_airplay|hint_upnp) dsp_set "$3" "$4"; dsp_route; echo ok ;;
+    dcpl) case "$4" in off|a_low|a_std|a_high|b_low|b_std|b_high) dsp_set dcpl "$4"; dsp_route; echo ok ;; *) exit 2 ;; esac ;;
+    dynnorm) case "$4" in 0|1) dsp_set dynnorm "$4"; dsp_route; echo ok ;; *) exit 2 ;; esac ;;
+    vinyl) case "$4" in off|standard|arm|turntable|surface) dsp_set vinyl "$4"; dsp_route; echo ok ;; *) exit 2 ;; esac ;;
     *) exit 2 ;; esac ;;
   "dsp migrate") # UI 1.0: Sony's DSEE setup (lossless tuning everywhere), the old extras neutral, quiet off
     touch $DSPC; grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' -e '^crossfeed=' -e '^tube=' -e '^upsample=' -e '^hint_' $DSPC > $DSPC.t
     printf 'crossfeed=0\ntube=off\nupsample=1\nhint_spotify=lossless\nhint_airplay=lossless\nhint_upnp=lossless\n' >> $DSPC.t; mv $DSPC.t $DSPC
     [ -f /etc/zm2/ui1-migrated ] || { echo off > /etc/zm2/quiet; quiet_apply; printf 'spotify=dsp\nairplay=dsp\nupnp=dsp\n' > $ROUTES; dsp_route; : > /etc/zm2/ui1-migrated; }
-    sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; echo ok ;;
+    sync; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; dsp_route; echo ok ;;
   "dsp eq")
-    if [ "$3" = off ]; then grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' $DSPC > $DSPC.t; mv $DSPC.t $DSPC; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; echo ok
+    if [ "$3" = off ]; then grep -v -e '^eq=' -e '^preamp=' -e '^eqname=' $DSPC > $DSPC.t; mv $DSPC.t $DSPC; systemctl kill --kill-whom=main -s HUP zm2-dsp 2>/dev/null; dsp_route; echo ok
     elif [ -f "/etc/zm2/eq/$3.txt" ]; then eq_load "/etc/zm2/eq/$3.txt" "$3"; echo ok; else echo "no preset"; exit 1; fi ;;
   "dsp autoeq")   # zm2ctl dsp autoeq <headphone name>: fetch its AutoEQ profile
     shift 2; want="$*"; mkdir -p /etc/zm2/eq; R=https://raw.githubusercontent.com/jaakkopasanen/AutoEq/master/results
