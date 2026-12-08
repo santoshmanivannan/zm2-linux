@@ -195,7 +195,8 @@ case "$1 $2" in
     systemctl -q is-active zm2-hostapd && /usr/local/lib/zm2/zm2-hotspot start >/dev/null; echo ok ;;
 
   "service list")
-    for n in roon spotify airplay upnp hqplayer pggb; do u=$(svc_units $n | awk '{print $NF}'); echo "$n	$(systemctl is-enabled $u 2>/dev/null)	$(systemctl is-active $u 2>/dev/null)"; done
+    # status from the endpoint itself: for Spotify that is soloist (zm2-arbiter is on in a fresh image before Soloist is installed)
+    for n in roon spotify airplay upnp hqplayer pggb; do u=$(svc_units $n | awk '{print $NF}'); [ $n = spotify ] && u=soloist; echo "$n	$(systemctl is-enabled $u 2>/dev/null)	$(systemctl is-active $u 2>/dev/null)"; done
     m=$(cat /etc/zm2/hotspot 2>/dev/null); case "$m" in on) e=enabled ;; auto) e=auto ;; *) e=disabled ;; esac
     echo "hotspot	$e	$(systemctl is-active zm2-hostapd 2>/dev/null)" ;;
   "service on")  u=$(svc_units "$3") || exit 2
