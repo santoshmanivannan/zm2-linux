@@ -238,6 +238,13 @@ input[type=range]::-moz-range-thumb{width:16px;height:16px;border:0;border-radiu
       <div class="group"><h2>USB</h2><div class="list">
         <div class="item"><div class="txt">USB DAC<small>Play from a computer over the USB cable. It shows up as WALKMAN</small></div><label class="sw"><input type="checkbox" id="usbdac" onchange="act('usbdac',this.checked?'on':'off',this)"><i></i></label></div>
       </div></div>
+      <div class="group"><h2>Direct Wi-Fi</h2><div class="list">
+        <div class="item"><div class="txt">Direct Wi-Fi<small id="hsst">-</small></div><label class="sw"><input type="checkbox" id="hs" onchange="act('hotspot',this.checked?'on':'off',this)"><i></i></label></div>
+        <div class="item"><div class="txt">Network<small id="hsssid">-</small></div></div>
+        <div class="item"><div class="txt">Password<small id="hspsk">-</small></div></div>
+        <div class="item"><input class="field" id="hspin" type="text" placeholder="New password, 8 to 63 characters" autocomplete="off"><button class="btn" onclick="setHs()">Save password</button></div>
+      </div>
+        <p class="note">The player makes its own Wi-Fi network: join it from your phone and play over AirPlay or UPnP, no router needed. Switching it on turns AirPlay on, and turning AirPlay off ends it. The player leaves your Wi-Fi while it is on, so this page reconnects at http://10.42.0.1 once your phone joins it.</p></div>
     </section>
 
     <section class="page hide" id="p-snd">
@@ -368,6 +375,8 @@ function render(s){
   $('wifi').innerHTML=dv.ssid?`${esc(dv.ssid)}<small>${esc(dv.ip)}</small>`:'Not connected';
   $('svcs').innerHTML=s.services.map(x=>{const live=on&&n.source.toLowerCase().startsWith(x.name.slice(0,4));
     return `<div class="item"><div class="txt">${NAMES[x.name]}<small>${x.enabled?(live?'Playing now':x.active?'Ready':'Starting'):'Off'}</small></div><label class="sw"><input type="checkbox" ${x.enabled?'checked':''} onchange="act('service',{name:'${x.name}',on:this.checked},this)" aria-label="${NAMES[x.name]}"><i></i></label></div>`}).join('');
+  const h=s.hotspot||{}; setChk('hs',h.mode==='on'); $('hsst').textContent=h.active?'On: join it from your phone':h.mode==='on'?'Starting':h.mode==='auto'?'Starts when no saved Wi-Fi is in range':'Off';
+  $('hsssid').textContent=h.ssid||'Made the first time you switch it on'; $('hspsk').textContent=h.psk||'-';
   $('skey').textContent=s.spotify_key?'Saved on the player':'Not set. Spotify won’t appear in the app until you add one.';
   const p=s.dsp; setChk('pure',p.pure); setChk('dsee',p.dsee); setChk('dynnorm',p.dynnorm); setChk('dsd',p.dsd); setSel('dcpl',p.dcpl); setSel('vinyl',p.vinyl);
   $('sony').classList.toggle('off',p.pure); $$('#sony input,#sony select').forEach(e=>e.disabled=p.pure);
@@ -383,6 +392,7 @@ theme();matchMedia('(prefers-color-scheme: dark)').addEventListener('change',()=
 async function poll(){if(document.hidden)return;try{render(await api('/api/state'))}catch(e){}}
 function start(){poll();clearInterval(timer);timer=setInterval(poll,2000);const h=location.hash.slice(1);if(['now','src','snd','sys'].includes(h))go(h)}
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&timer)poll()});
+async function setHs(){const k=$('hspin').value;if(k.length<8||k.length>63){toast('Use 8 to 63 characters');return}const r=await act('hotspot_password',k);if(r&&r.ok){$('hspin').value='';toast('Password saved')}else toast((r&&r.err)||'Not saved')}
 async function setKey(){const k=$('skeyin').value.trim();if(!k)return;const r=await act('spotify_key',k);if(r&&r.ok){$('skeyin').value='';toast('Key saved')}}
 async function scan(){$('wl').innerHTML='<div class="item"><div class="txt"><small>Looking for networks…</small></div></div>';
   try{const l=await api('/api/wifi');

@@ -1,0 +1,7 @@
+[Unit]
+Description=ZM2 Direct Wi-Fi access point (started by zm2-hotspot)
+After=systemd-networkd.service
+
+[Service]
+ExecStart=/usr/sbin/hostapd /run/zm2/hostapd.conf
+Restart=on-failure

@@ -111,13 +111,22 @@ def state():
         "services": services(),
         "dsp": sony(conf, dspst),
         "spotify_key": bool(re.search(r"^SOLOIST_API_KEY=.+", rd("/etc/soloist/env"), re.M)),
+        "hotspot": hotspot(),
     }
+
+_hs = {"t": 0, "v": {}}
+def hotspot():
+    if time.time() - _hs["t"] > 4:
+        c = kv(rd("/etc/zm2/hotspot.conf"))
+        _hs.update(t=time.time(), v={"mode": rd("/etc/zm2/hotspot").strip() or "off", "active": run(["systemctl", "is-active", "-q", "zm2-hostapd"], 5)[0] == 0,
+                                     "ssid": c.get("ssid", ""), "psk": c.get("psk", "")})
+    return _hs["v"]
 
 # ---------- actions (whitelist) ----------
 JOBS = {}
 def bg(name, args, timeout=900):
     def w():
-        JOBS[name] = {"running": True, "out": ""}; rc, out = run(args, timeout); JOBS[name] = {"running": False, "rc": rc, "out": out[-400:]}; _svc["t"] = 0
+        JOBS[name] = {"running": True, "out": ""}; rc, out = run(args, timeout); JOBS[name] = {"running": False, "rc": rc, "out": out[-400:]}; _svc["t"] = 0; _hs["t"] = 0
     threading.Thread(target=w, daemon=True).start(); return {"ok": True, "job": name}
 
 def act(a, v):
@@ -149,6 +158,9 @@ def act(a, v):
         return bg("pure", [CTL, "pure", "on"] + ([src] if src else []), 60)
     if a == "gain" and x in ("on", "off"): rc, o = run([CTL, "gain", "set", x]); return {"ok": rc == 0}
     if a == "usbdac" and x in ("on", "off"): return bg("usbdac", [CTL, "usbdac", x], 30)
+    if a == "hotspot" and x in ("on", "off"): return bg("hotspot", [CTL, "hotspot", "set", x], 60)
+    if a == "hotspot_password" and isinstance(x, str) and 8 <= len(x) <= 63 and x.isprintable():
+        rc, o = run([CTL, "hotspot", "password", x], 60); return {"ok": rc == 0, "err": o.strip()[-120:] if rc else ""}
     if a == "wifi_scan": return bg("wifi_scan", [CTL, "wifi", "scan"], 30)
     if a == "wifi_connect" and isinstance(v.get("ssid"), str) and 0 < len(v["ssid"]) <= 32:
         pw = v.get("password") or ""

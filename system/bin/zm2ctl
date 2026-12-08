@@ -165,8 +165,30 @@ case "$1 $2" in
     echo failed; exit 1 ;;
   "wifi forget") $W remove_network "$3" >/dev/null && $W save_config >/dev/null && echo ok ;;
 
+  # Direct Wi-Fi (the player's own network): mode off | on | auto (start when no saved network is in range)
+  "hotspot get") /usr/local/lib/zm2/zm2-hotspot status ;;
+  "hotspot set")
+    case "$3" in off|on|auto) ;; *) echo "usage: zm2ctl hotspot set off|on|auto"; exit 2 ;; esac
+    echo "$3" > /etc/zm2/hotspot
+    case "$3" in
+      on)  safe_vol; systemctl enable --now nqptp shairport-sync >/dev/null 2>&1   # Direct Wi-Fi switches AirPlay on
+           /usr/local/lib/zm2/zm2-hotspot start ;;
+      off) /usr/local/lib/zm2/zm2-hotspot stop ;;
+      auto) $W status 2>/dev/null | grep -q wpa_state=COMPLETED || /usr/local/lib/zm2/zm2-hotspot start ;;
+    esac; echo ok ;;
+  "hotspot password"|"hotspot name")
+    v=$3; k=psk; [ "$2" = name ] && k=ssid
+    [ "$k" = psk ] && { [ ${#v} -ge 8 ] && [ ${#v} -le 63 ] || { echo "the password needs 8 to 63 characters"; exit 1; }; }
+    [ "$k" = ssid ] && { [ ${#v} -ge 1 ] && [ ${#v} -le 32 ] || { echo "the name needs 1 to 32 characters"; exit 1; }; }
+    /usr/local/lib/zm2/zm2-hotspot status >/dev/null   # makes the settings file on first use
+    grep -v "^$k=" /etc/zm2/hotspot.conf > /etc/zm2/hotspot.conf.new; printf '%s=%s\n' "$k" "$v" >> /etc/zm2/hotspot.conf.new
+    chmod 600 /etc/zm2/hotspot.conf.new; mv /etc/zm2/hotspot.conf.new /etc/zm2/hotspot.conf
+    systemctl -q is-active zm2-hostapd && /usr/local/lib/zm2/zm2-hotspot start >/dev/null; echo ok ;;
+
   "service list")
-    for n in roon spotify airplay upnp hqplayer pggb; do u=$(svc_units $n | awk '{print $NF}'); echo "$n	$(systemctl is-enabled $u 2>/dev/null)	$(systemctl is-active $u 2>/dev/null)"; done ;;
+    for n in roon spotify airplay upnp hqplayer pggb; do u=$(svc_units $n | awk '{print $NF}'); echo "$n	$(systemctl is-enabled $u 2>/dev/null)	$(systemctl is-active $u 2>/dev/null)"; done
+    m=$(cat /etc/zm2/hotspot 2>/dev/null); case "$m" in on) e=enabled ;; auto) e=auto ;; *) e=disabled ;; esac
+    echo "hotspot	$e	$(systemctl is-active zm2-hostapd 2>/dev/null)" ;;
   "service on")  u=$(svc_units "$3") || exit 2
     # release image: vendor endpoints are downloaded from the vendor the first time they are switched on
     E=/usr/local/share/zm2-linux/endpoints
@@ -180,7 +202,10 @@ case "$1 $2" in
     fi
     safe_vol; systemctl enable --now $u >/dev/null 2>&1; safe_vol
     if [ "$3" = spotify ] && ! grep -q "^SOLOIST_API_KEY=." /etc/soloist/env 2>/dev/null; then echo "needs your Soloist API key (see README)"; else echo ok; fi ;;
-  "service off") u=$(svc_units "$3") || exit 2; systemctl disable --now $u >/dev/null 2>&1; safe_vol; echo ok ;;
+  "service off") u=$(svc_units "$3") || exit 2; systemctl disable --now $u >/dev/null 2>&1; safe_vol
+    # Direct Wi-Fi exists for AirPlay and UPnP from a phone: switching AirPlay off ends it too
+    if [ "$3" = airplay ] && [ "$(cat /etc/zm2/hotspot 2>/dev/null || echo off)" != off ]; then echo off > /etc/zm2/hotspot; /usr/local/lib/zm2/zm2-hotspot stop >/dev/null; fi
+    echo ok ;;
 
   "power get") echo "$(cat /etc/zm2/power_mode 2>/dev/null || echo care) online=$(cat /sys/class/power_supply/bq25898-charger/online 2>/dev/null) dc=$(cat $DC 2>/dev/null) care=$(cat $CH/care_mode 2>/dev/null)" ;;
   "power set") case "$3" in battery|care|directdc) echo "$3" > /etc/zm2/power_mode; power_apply; echo ok ;; *) exit 2 ;; esac ;;

@@ -1,0 +1,10 @@
+[Unit]
+Description=ZM2 Direct Wi-Fi at boot (/etc/zm2/hotspot: off, on or auto)
+After=wpa_supplicant@wlan0.service systemd-networkd.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/lib/zm2/zm2-hotspot auto
+
+[Install]
+WantedBy=multi-user.target

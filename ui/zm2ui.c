@@ -62,7 +62,7 @@ typedef struct {
     char fmt[24]; unsigned rate; int open;
     char ip[32], ssid[64];
     char jack[8], power[16], batst[24]; int battery, online;
-    char services[6][3][16];      /* name, enabled, active */
+    char services[7][3][16];      /* name, enabled, active; [6] = Direct Wi-Fi */
     int services_seq;
 } state_t;
 static state_t S; static pthread_mutex_t SM = PTHREAD_MUTEX_INITIALIZER;
@@ -233,7 +233,7 @@ static void *data_thread(void *arg) {
         if (live && tick % 20 == 0) {
             char b[512]; if (run(CTL " service list", b, sizeof b) == 0) {
                 int i = 0; char *save, *line = strtok_r(b, "\n", &save);
-                while (line && i < 6) { char *n = strtok(line, "\t"), *e = strtok(NULL, "\t"), *s = strtok(NULL, "\t");
+                while (line && i < 7) { char *n = strtok(line, "\t"), *e = strtok(NULL, "\t"), *s = strtok(NULL, "\t");
                     snprintf(t.services[i][0], 16, "%s", n ? n : ""); snprintf(t.services[i][1], 16, "%s", e ? e : ""); snprintf(t.services[i][2], 16, "%s", s ? s : "");
                     i++; line = strtok_r(NULL, "\n", &save); }
                 t.services_seq++;
@@ -918,6 +918,42 @@ static void src_sw_cb(lv_event_t *e) {
 static int usbdac_on(void) { char b[8] = ""; return read_file("/etc/zm2/usb_dac", b, sizeof b) > 0 && !strncmp(b, "on", 2); }
 static void usbdac_cb(lv_event_t *e) { int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
     job_post(JOB_NONE, on ? CTL " usbdac on" : CTL " usbdac off"); show_overlay(on ? "USB DAC on" : "USB DAC off"); }
+/* Direct Wi-Fi: the player's own network (zm2ctl hotspot set on|off, zm2ctl hotspot password) */
+static lv_obj_t *hs_sw, *hs_state, *hs_ssid_lbl, *hs_pw_lbl, *hs_dlg, *hs_ta;
+static int hs_mode_on(void) { char b[16] = ""; return read_file("/etc/zm2/hotspot", b, sizeof b) > 0 && !strncmp(b, "on", 2); }
+static void hs_conf(char *ssid, size_t ns, char *psk, size_t np) {
+    char b[512] = ""; *ssid = *psk = 0; if (read_file("/etc/zm2/hotspot.conf", b, sizeof b) <= 0) return;
+    for (char *sv, *l = strtok_r(b, "\n", &sv); l; l = strtok_r(NULL, "\n", &sv)) {
+        if (!strncmp(l, "ssid=", 5)) snprintf(ssid, ns, "%s", l + 5); else if (!strncmp(l, "psk=", 4)) snprintf(psk, np, "%s", l + 4); }
+}
+static void hs_show(void) {
+    if (!hs_ssid_lbl) return; char ss[64], k[80]; hs_conf(ss, sizeof ss, k, sizeof k);
+    lv_label_set_text(hs_ssid_lbl, ss[0] ? ss : "Made the first time you switch it on"); lv_label_set_text(hs_pw_lbl, k[0] ? k : "-");
+}
+static void hs_sw_cb(lv_event_t *e) {
+    int on = lv_obj_has_state(lv_event_get_target(e), LV_STATE_CHECKED);
+    job_post(JOB_SERVICE, on ? CTL " hotspot set on" : CTL " hotspot set off"); lv_label_set_text(hs_state, on ? "Starting..." : "Stopping...");
+}
+static void hs_close(void) { if (hs_dlg) { lv_obj_delete_async(hs_dlg); hs_dlg = hs_ta = NULL; } }
+static void hs_kb_cb(lv_event_t *e) {
+    lv_event_code_t c = lv_event_get_code(e);
+    if (c == LV_EVENT_READY) {
+        char k[80], q[200], cmd[280]; snprintf(k, sizeof k, "%s", lv_textarea_get_text(hs_ta)); hs_close();
+        size_t n = strlen(k); if (!n) return; if (n < 8 || n > 63) { show_overlay("Use 8 to 63 characters"); return; }
+        shell_quote(q, sizeof q, k); snprintf(cmd, sizeof cmd, CTL " hotspot password %s", q); job_post(JOB_SERVICE, cmd);
+        lv_label_set_text(hs_pw_lbl, k); show_overlay("Password saved");
+    } else if (c == LV_EVENT_CANCEL) hs_close();
+}
+static void hs_pw_open_cb(lv_event_t *e) {
+    (void)e; char ss[64], k[80]; hs_conf(ss, sizeof ss, k, sizeof k);
+    hs_dlg = box(lv_layer_top(), W, H, T.bg, 0); lv_obj_set_style_radius(hs_dlg, 0, 0);
+    lv_obj_t *t = label(hs_dlg, &FM28, T.fg, "Direct Wi-Fi password"); lv_obj_align(t, LV_ALIGN_TOP_LEFT, 30, 120);
+    hs_ta = lv_textarea_create(hs_dlg); lv_textarea_set_one_line(hs_ta, true); lv_obj_set_width(hs_ta, 660); lv_obj_align(hs_ta, LV_ALIGN_TOP_MID, 0, 180);
+    lv_textarea_set_max_length(hs_ta, 63); lv_textarea_set_text(hs_ta, k);
+    lv_obj_t *kk = lv_keyboard_create(hs_dlg); lv_keyboard_set_textarea(kk, hs_ta); big_keyboard(kk, hs_ta); lv_obj_add_event_cb(kk, hs_kb_cb, LV_EVENT_ALL, NULL);
+    lv_obj_t *h = label(hs_dlg, &FM20, T.dim, "8 to 63 characters. Press " LV_SYMBOL_OK " to save, " LV_SYMBOL_KEYBOARD " to cancel. Phones that joined before need the new password.");
+    lv_obj_set_width(h, 660); lv_label_set_long_mode(h, LV_LABEL_LONG_WRAP); lv_obj_align(h, LV_ALIGN_TOP_MID, 0, 270);
+}
 static void build_sources(lv_obj_t *p) {
     col_page(p);
     for (int i = 0; i < 6; i++) {
@@ -930,6 +966,12 @@ static void build_sources(lv_obj_t *p) {
     section(p, "USB");
     r = row2(p, "USB DAC", "Play from a computer over the USB cable", NULL); sw_make(r, usbdac_on(), usbdac_cb, NULL);
     note(p, "The computer lists the player as WALKMAN. Bit-perfect PCM up to 384 kHz and DSD as DoP. Set the volume on the player.");
+    section(p, "Direct Wi-Fi");
+    r = row2(p, "Direct Wi-Fi", "", &hs_state); hs_sw = sw_make(r, hs_mode_on(), hs_sw_cb, NULL);
+    row2(p, "Network", "", &hs_ssid_lbl);
+    r = row2(p, "Password", "", &hs_pw_lbl); val_btn(r, "Change", hs_pw_open_cb, NULL);
+    note(p, "The player makes its own Wi-Fi network: join it from your phone and play over AirPlay or UPnP, no router needed. Switching it on turns AirPlay on, and turning AirPlay off ends it. The player leaves your Wi-Fi while it is on.");
+    hs_show();
 }
 
 /* ---- Wi-Fi screen ---- */
@@ -1304,6 +1346,12 @@ static void ui_tick(lv_timer_t *tm) {
             int playing = act && t.open && t.source[0] && !strcasecmp(t.source, i == 0 ? "Roon" : i == 1 ? "Spotify" : i == 2 ? "AirPlay" : i == 3 ? "UPnP" : i == 4 ? "HQPlayer" : "PGGB");
             const char *st = !act ? (en ? (pure_on ? "Paused by Pure Play" : "Starting") : "Off") : playing ? "Playing now" : "Ready";
             lv_label_set_text(src_state[i], st); lv_obj_set_style_text_color(src_state[i], playing ? T.good : T.dim, 0);
+        }
+        if (hs_sw) {
+            int hen = !strcmp(t.services[6][1], "enabled"), hact = !strcmp(t.services[6][2], "active");
+            if (hen) lv_obj_add_state(hs_sw, LV_STATE_CHECKED); else lv_obj_remove_state(hs_sw, LV_STATE_CHECKED);
+            lv_label_set_text(hs_state, hact ? "On: join it from your phone" : hen ? "Starting" : !strcmp(t.services[6][1], "auto") ? "Starts when no saved Wi-Fi is in range" : "Off");
+            lv_obj_set_style_text_color(hs_state, hact ? T.good : T.dim, 0); hs_show();
         }
     }
     static uint32_t vslow; if (now - vslow > 1000) { vslow = now; int v = ctl_get("master volume", 0); if (v >= 0 && v != vol) { vol = v; show_vol(); } }
