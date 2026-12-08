@@ -2,7 +2,7 @@
 
 A streaming-first Linux OS for the Sony NW-WM1ZM2, built to dual boot next to Sony's own Android without touching it.
 
-It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPlay 2, UPnP, HQPlayer NAA, PGGB-Audio-Link) with a bit-perfect path to the DAC, native DSD, Sony's own DSEE Ultimate for lossy streams, and a Direct DC power mode.
+It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPlay 2, UPnP, HQPlayer NAA, PGGB-Audio-Link) with a bit-perfect path to the DAC, native DSD, Sony's own DSEE Ultimate for lossy streams, a Direct DC power mode and a Direct Wi-Fi mode for playing from a phone with no router. Since v2.0 it runs on Linux 6.18, booted directly by Sony's bootloader.
 
 > **Status: unmaintained.** This is a snapshot of a build that works on my unit, published for tinkerers who want to take it further. There is no support and no update schedule. A ready-made card image is on the Releases page (ZM2 only); you still need an unlocked bootloader and fastboot.
 
@@ -48,13 +48,15 @@ It turns the ZM2 into a dedicated network endpoint (Roon, Spotify Connect, AirPl
 | Pure Play | One switch on the Now playing screen: Sony effects off, every source bit-perfect, quiet CPU mode, other sources paused, screen off after 10 s. Power mode and the charge light are left as they are |
 | Power | Battery, Care (stops charging at 76%, the default) and Direct DC, with optional automatic top-up and a battery statistics page |
 | UI | Touch UI built for the 720x1280 screen. Four tabs: Now playing (art first, on-screen volume, a format pill that opens the signal path and engine health), Sound, Sources, Settings |
-| Safety | Volume starts at 20 at boot and whenever a different source takes over |
+| Direct Wi-Fi | The player makes its own Wi-Fi network: a phone joins it and plays over AirPlay or UPnP with no router (hotels, travel). The phone keeps its mobile data for the internet |
+| Safety | Volume starts at 20 at boot and whenever a different source takes over; a volume cap (default 45 of Sony's 120 steps) applies to every source |
 
 ## How it boots
 
-- The ZM2 has A/B boot slots. Sony's Android stays on **slot A**, untouched. Linux uses **slot B** for its kernel; the whole system lives on a microSD card (ext4, label `ZM2ROOT`).
+- The ZM2 has A/B boot slots. Sony's Android stays on **slot A**, untouched. Linux uses **slot B** (`boot_b` for the kernel, `dtbo_b` for its device tree); the whole system lives on a microSD card (ext4, label `ZM2ROOT`).
 - If slot B fails to boot several times in a row, the bootloader falls back to Android by itself. The UI also has a **Switch to Android** button.
-- The kernel is Sony's published 5.4 GPL source for this model with the patches in `kernel/patches`.
+- The kernel is Linux 6.18: NXP's lf-6.18 tree with [Capstan](https://github.com/z1d0v/capstan)'s patches for this player and ours on top (`kernel618/`). Sony's bootloader starts it directly; the Cortex-M7 co-processor the bootloader starts is left running and handed its clocks (`clk_imx8mp.mcore_booted=1`).
+- Releases up to v1.1 used Sony's 5.4 kernel (`kernel/`, branch `linux-5.4`).
 - If no card system is found, the kernel starts a small rescue system in RAM with a USB network link (`telnet 172.16.42.1`).
 
 ## Signal paths
@@ -103,6 +105,8 @@ Bit-perfect behaviour was checked on the player with a read-only ALSA probe (`to
 
 Direct DC auto top-up (default `40 60 15` in `/etc/zm2/topup`): below 40% while idle, charge to 60% and return to Direct DC; below 15%, charge even while playing.
 
+Direct DC needs a USB-C charger, or a computer port that offers USB-C power (USB-PD). Some docks and hubs don't: on those the charger chip switches its USB input off when the port goes idle, and the player runs on its battery.
+
 ![Power](screenshots/06-power-direct-dc.png)
 
 ## USB DAC
@@ -136,10 +140,13 @@ None of these change the audio data. The aim is a quiet, steady machine feeding 
 |---|---|
 | Core split | Core 3: audio engine, DSEE and the DAC's SAI/SDMA interrupts. Core 2: streaming apps. Cores 0-1: everything else |
 | Fixed clock | CPU fixed at 1.2 GHz, deep idle state disabled on cores 2 and 3 |
+| Steady clock while playing | Outside Quiet mode the CPU clock is held at 1.2 GHz while anything plays and scales normally 5 s after it stops: no frequency or PMIC voltage changes under the music (they ran at over 100 per second), half the interrupts |
+| Fixed block size | Every source runs in 20 ms blocks with a 160 ms buffer at every rate (`zm2-alsa.so`, `ZM2_ALSA_PERIOD_MS=20`), so the DSP path, the loopback and the DAC all move in the same steps |
 | Real-time | Engine and DSEE at SCHED_FIFO with memory locked; forced interruptions of DSEE went from tens of thousands per session to a handful |
-| DAC-clocked loopback | `modules/aloop2`: mainline aloop backported to 5.4 and driven by the DAC's own clock, so the DSP path needs no rate correction |
+| DAC-clocked loopback | The loopback between the streaming apps and the engine runs on the DAC's own clock, so the DSP path needs no rate correction |
 | Event-driven services | Spotify watcher and jack/volume watcher rewritten without polling; program launches during playback went from ~14/s to ~1/s |
-| Misc | Journal in RAM, Wi-Fi power save off, no Bluetooth, NTP via systemd-timesyncd |
+| Unused hardware off | Bluetooth and the accelerometer never load; the kernel powers down the video, NPU, camera, HDMI and PCIe blocks; the GPU idles off |
+| Misc | Journal in RAM, Wi-Fi power save off, errors-only kernel console, NTP via systemd-timesyncd |
 | Footprint | ~255 MB RAM used with Spotify and PGGB running, of ~3.4 GB |
 
 The core split, fixed clock and idle settings switch on with **Pure Play**.
@@ -182,7 +189,7 @@ You need:
 - A microSD card of 8 GB or more (everything on it is erased).
 - A Wi-Fi network for first-time setup. A phone hotspot works. Hidden networks are not supported in the setup picker.
 
-Files on the [Releases](../../releases) page: `zm2-linux-card.img.xz`, `boot.img`, `SHA256SUMS`.
+Files on the [Releases](../../releases) page: `zm2-linux-card.img.xz`, `boot.img`, `dtbo.img`, `SHA256SUMS`.
 
 1. Check the downloads: `shasum -a 256 -c SHA256SUMS`.
 2. Write `zm2-linux-card.img.xz` to the microSD card with [balenaEtcher](https://etcher.balena.io/) (it reads `.xz` directly).
@@ -190,16 +197,18 @@ Files on the [Releases](../../releases) page: `zm2-linux-card.img.xz`, `boot.img
 4. Boot the player into fastboot (from Android: `adb reboot bootloader`) and run:
    ```
    fastboot flash boot_b boot.img
+   fastboot flash dtbo_b dtbo.img
    fastboot set_active b
    fastboot reboot
    ```
-5. First boot shows a setup screen for about two minutes. It grows the card and copies Sony's firmware, DAC tables and DSEE files from **your own player's** Android partitions. Nothing is changed on the Android side.
+5. First boot shows a setup screen for about two minutes. It grows the card and copies Sony's firmware, DAC tables and DSEE files from **your own player's** Android partitions, then restarts once. Nothing is changed on the Android side.
 6. The Wi-Fi picker opens. Join your network.
 7. Turn on the services you want in Settings. Roon Bridge, HQPlayer NAA, PGGB-Audio-Link and Spotify (Soloist) download from their makers the first time you turn them on. Spotify needs your own Soloist API key.
 
 Notes:
 - Slot A (Sony Android) is left alone. `fastboot set_active a` goes back to Android at any time.
-- A Sony firmware update can overwrite `boot_b`. Flash `boot.img` again afterwards.
+- A Sony firmware update can overwrite `boot_b` and `dtbo_b`. Flash `boot.img` and `dtbo.img` again afterwards.
+- Coming from v1.x: write the new card image and flash both files as above.
 - There is no password login. Root shell for recovery is on the USB link only (`telnet 172.16.42.1`). Add your own SSH key from that shell: `/usr/local/share/zm2-linux/system/ssh-setup.sh "<your public key>"`.
 - Untested on AM2, unmaintained, no support. Use at your own risk.
 
@@ -208,10 +217,10 @@ Notes:
 This is an outline, not a one-command installer. The scripts were assembled from a working, hand-built player and were checked by building the release image and installing it on a clean card. Read each one before running it.
 
 1. **Unlock and prepare.** The bootloader must be unlocked (fastboot). Back up the whole device first.
-2. **Kernel and modules.** Unpack Sony's WM1ZM2 kernel source, apply `kernel/patches`, build with `kernel/config`, build `modules/`, pack with `kernel/mkbootimg_v3.py` and the initramfs (see `kernel/README.md`, `initramfs/README.md`, `modules/README.md`).
+2. **Kernel and modules.** Build Linux 6.18 from NXP's lf-6.18 tree with Capstan's patches and `kernel618/patches`, then make `boot.img` and `dtbo.img` with `kernel618/make-direct-boot.py --release` (see `kernel618/README.md`, `initramfs/README.md`).
 3. **Programs.** Build `ui/`, `engine/`, `dsee/` and the helpers in `system/` (each directory has a README).
 4. **Card.** Make an ext4 partition labelled `ZM2ROOT` on a microSD card and unpack a Debian bookworm arm64 rootfs onto it.
-5. **Flash and boot.** `fastboot flash boot_b boot.img`, `fastboot set_active b`, `fastboot reboot`. If the card system is not ready yet, the RAM rescue system comes up on USB.
+5. **Flash and boot.** `fastboot flash boot_b boot.img`, `fastboot flash dtbo_b dtbo.img`, `fastboot set_active b`, `fastboot reboot`. If the card system is not ready yet, the RAM rescue system comes up on USB.
 6. **Install.** On the player: `system/install.sh`, then optionally `system/ssh-setup.sh "<your public key>"`.
 7. **Sony files.** `dsee/fetch-from-device.sh` copies the DSEE sandbox images, firmware and DAC tables from your own unit's Android partitions.
 8. **Endpoints.** Run the scripts in `endpoints/` for the services you want. Spotify Connect needs your own Soloist API key (`mac/zm2-spotify-setup`).
@@ -220,13 +229,14 @@ This is an outline, not a one-command installer. The scripts were assembled from
 
 ## Recovery
 
-- Linux will not boot: power-cycle until the bootloader falls back to Android (it does after several failed attempts), then `adb reboot bootloader`, `fastboot flash boot_b <good boot.img>`, `fastboot set_active b`, `fastboot reboot`.
+- Linux will not boot: power-cycle until the bootloader falls back to Android (it does after several failed attempts), then `adb reboot bootloader`, `fastboot flash boot_b <good boot.img>`, `fastboot flash dtbo_b <good dtbo.img>`, `fastboot set_active b`, `fastboot reboot`.
 - Card system fails: the RAM rescue system comes up on USB (`telnet 172.16.42.1`). Mount the card, fix it, delete `/.zm2-boot-attempt`, reboot.
 - Back to Sony only: `fastboot set_active a`.
 
 ## Known limits
 
-- No Bluetooth.
+- No Bluetooth (the drivers are blocked to keep the system quiet).
+- PCM up to 384 kHz and DSD256, the player's own limits.
 - PGGB-Audio-Link must use Wi-Fi. Over a Mac's USB network link the stream arrived too slowly; the player refuses PAL on the USB link (`system/zm2-usb-nopal.service`).
 - Indian scripts in track names are not shaped correctly (no HarfBuzz).
 - Kernel isolation (`isolcpus`, `nohz_full`) was tried and hung the board; it is not used.
@@ -237,12 +247,12 @@ This is an outline, not a one-command installer. The scripts were assembled from
 
 | Part | License |
 |---|---|
-| Kernel patches, `modules/` | GPL-2.0 (derived from the Linux kernel and Sony's GPL sources) |
+| Kernel patches (`kernel618/`, `kernel/`), `modules/` | GPL-2.0 (derived from the Linux kernel, NXP's and Sony's GPL sources) |
 | Everything else written for this project | MIT (see `LICENSE`) |
 | Included third-party files (stb_image, generated Montserrat / Font Awesome fonts) | See `THIRD-PARTY.md` |
 | LVGL, DejaVu, WenQuanYi Zen Hei, shairport-sync, MPD, upmpdcli, Debian packages | Not included; fetched from their projects under their own licenses |
 
-Built on Sony's published GPL kernel source for the NW-WM1ZM2, and on the work of the LVGL, shairport-sync, MPD and Debian projects.
+The 6.18 kernel stands on [Capstan](https://github.com/z1d0v/capstan) by z1d0v: its patch set for these players (display, touch, charger, the cold-boot device tree and M7 handling) is what made a direct 6.18 boot possible. Thank you. Also built on NXP's lf-6.18 tree, Sony's published GPL kernel source for the NW-WM1ZM2, and the work of the LVGL, shairport-sync, MPD and Debian projects.
 
 ## Disclaimer
 
