@@ -139,6 +139,7 @@ None of these change the audio data. The aim is a quiet, steady machine feeding 
 | Optimization | Detail |
 |---|---|
 | Core split | Core 3: audio engine, DSEE and the DAC's SAI/SDMA interrupts. Core 2: streaming apps. Cores 0-1: everything else |
+| Tickless audio core | Core 3 runs without the kernel's periodic timer tick (`nohz_full=3`) and with RCU callbacks moved off it (`rcu_nocbs=3`): while playing it takes 52 interrupts per second, the 50 DAC blocks and almost nothing else (was 126) |
 | Fixed clock | CPU fixed at 1.2 GHz, deep idle state disabled on cores 2 and 3 |
 | Steady clock while playing | Outside Quiet mode the CPU clock is held at 1.2 GHz while anything plays and scales normally 5 s after it stops: no frequency or PMIC voltage changes under the music (they ran at over 100 per second), half the interrupts |
 | Fixed block size | Every source runs in 20 ms blocks with a 160 ms buffer at every rate (`zm2-alsa.so`, `ZM2_ALSA_PERIOD_MS=20`), so the DSP path, the loopback and the DAC all move in the same steps |

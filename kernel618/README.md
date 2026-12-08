@@ -33,7 +33,7 @@ credit for it goes to its author. The earlier independent 6.12 bring-up is kept 
 | `patches/0002-arm64-dts-...` | backlight node named `pwm_backlight` as on Sony's tree (our scripts use that path) |
 | `patches/0004-power-bq25898_icx-...` | charging and Direct DC keep a 1.5 A / 3 A USB-C offer when a dock suspends the idle USB link (`zm2_ignore_usb_suspend`, default on) |
 | `patches/0003-ASoC-cxd3778gf-...` | volume cap (`zm2_volume_limit`), optional soft start and a standard "Master Playback Volume" for Roon, AirPlay, NAA and MPD |
-| `zm2.fragment` | on top of `capstan618.fragment`: version tag, iptables, /proc/kcore, schedutil, SDMA firmware dir |
+| `zm2.fragment` | on top of `capstan618.fragment`: version tag, iptables, /proc/kcore, schedutil, tickless core 3 (`NO_HZ_FULL`, `RCU_NOCB_CPU`), SDMA firmware dir |
 
 Boot parameter: `snd.slots=imx_cxd3778gf` keeps the DAC at ALSA card 0 (the microphone card otherwise
 registers first), which the rest of ZM2 Linux expects (`hw:0,0`).
