@@ -20,7 +20,7 @@ install -m755 $S/repo/tools/zm2-shot.py $RF/usr/local/bin/zm2-shot
 mkdir -p $RF/usr/local/share/zm2-web; install -m644 $S/repo/web/zm2-web.py $S/repo/web/index.html $RF/usr/local/share/zm2-web/
 
 echo "== kernel modules and packages for the running kernel"
-rm -rf $RF/lib/modules; mkdir -p $RF/lib/modules; cp -a /lib/modules/$(uname -r) $RF/lib/modules/   # kernel module tree for this kernel build (GPL)
+rm -rf $RF/lib/modules; mkdir -p $RF/lib/modules; KV=${ZM2_KVER:-$(uname -r)}; cp -a ${ZM2_MODULES:-/lib/modules/$KV} $RF/lib/modules/$KV   # kernel module tree (GPL); the Mac build passes ZM2_KVER and ZM2_MODULES
 rm -rf $L/kmods $L/touch $L/wlan.ko $L/zm2-kmods                                                   # 5.4 only
 grep -q non-free-firmware $RF/etc/apt/sources.list || sed -i 's/ main contrib$/ main contrib non-free-firmware/' $RF/etc/apt/sources.list
 mv $RF/etc/resolv.conf $RF/etc/resolv.conf.zm2keep; cp /etc/resolv.conf $RF/etc/resolv.conf
