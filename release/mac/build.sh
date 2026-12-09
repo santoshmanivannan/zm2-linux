@@ -11,10 +11,11 @@ RUN="docker run --rm --privileged -v zm2rel:/root/rel -v $TOOLS:/host -v $REPO:/
 case $CMD in
 init)
   A=$(cd "$(dirname "${3:?archive}")" && pwd)/$(basename "$3")
-  $RUN sh -c "set -e; cd /root/rel; rm -rf rootfs stage kit modules
+  $RUN sh -c "set -e; cd /root/rel; rm -rf rootfs stage kit modules prebuilt
     tar --numeric-owner -xpf /host/${A#$TOOLS/} --strip-components=3 ./root/rel/rootfs ./root/rel/stage2.log
     tar --numeric-owner -xpf /host/${A#$TOOLS/} --strip-components=2 ./boot/zm2-618 && mv zm2-618 kit
     K=\$(tar -tf /host/${A#$TOOLS/} './usr/lib/modules/' | sed -n 's#^\./usr/lib/modules/\([^/]*-nohz+\)/\$#\1#p' | head -1); echo \$K > kver
+    mkdir -p prebuilt; tar --numeric-owner -xpf /host/${A#$TOOLS/} -C prebuilt --strip-components=5 ./root/rel/stage/relbin/dsee-helper
     mkdir -p modules; tar --numeric-owner -xpf /host/${A#$TOOLS/} -C modules --strip-components=4 ./usr/lib/modules/\$K
     du -sh rootfs kit modules; echo kernel \$K; echo INIT_DONE" ;;
 build)

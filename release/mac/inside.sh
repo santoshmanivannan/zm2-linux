@@ -5,7 +5,7 @@ set -e
 REL=/root/rel; OUT=/host/release-out; KVER=$(cat $REL/kver)
 [ -d $REL/rootfs/usr ] || { echo "no stage-2 base: run 'build.sh init' first"; exit 1; }
 rm -rf $REL/stage/repo; mkdir -p $REL/stage; cp -a /repo $REL/stage/repo; rm -rf $REL/stage/repo/.git
-echo "== binaries"; sh $REL/stage/repo/release/build-binaries.sh $REL/stage/relbin
+echo "== binaries"; DSEE_HELPER=$REL/prebuilt/dsee-helper sh $REL/stage/repo/release/build-binaries.sh $REL/stage/relbin
 echo "== refresh"; ZM2_KVER=$KVER ZM2_MODULES=$REL/modules/$KVER sh $REL/stage/repo/release/build-refresh.sh
 echo "== pack"; sh $REL/stage/repo/release/build-stage3.sh
 echo "== boot images"

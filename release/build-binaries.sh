@@ -14,8 +14,9 @@ $CC -O3 -mcpu=cortex-a53 -static -I$AS/include -o $OUT/zm2-dsp $R/engine/zm2-dsp
 # UI: LVGL 9.2.2 next to the sources, linked statically
 cp -r $R/ui $T/ui; git clone -q --depth 1 -b v9.2.2 https://github.com/lvgl/lvgl.git $T/ui/lvgl
 make -s -C $T/ui -j$(nproc) CC=$CC SYS=$AS zm2-ui; cp $T/ui/zm2-ui $OUT/
-# dsee-helper links against Android's bionic, which is not in the repository: use the committed binary
-# (dsee/build.sh rebuilds it when bionic's libc.so and libdl.so are copied into dsee/bionic)
-install -m755 $R/dsee/dsee-helper $OUT/dsee-helper
+# dsee-helper links against Android's bionic, which is not in the repository: dsee/build.sh when bionic's libc.so and
+# libdl.so are in dsee/bionic, otherwise the binary from an earlier build ($DSEE_HELPER, kept by the Mac build's init)
+if [ -e $R/dsee/bionic/libc.so ]; then (cd $T && cp -r $R/dsee d && sed -i "s/aarch64-linux-gnu-gcc/$CC/" d/build.sh && sh d/build.sh >/dev/null && cp d/dsee-helper $OUT/)
+else install -m755 ${DSEE_HELPER:?no bionic in dsee/bionic and no DSEE_HELPER} $OUT/dsee-helper; fi
 sh $R/release/build-shim.sh $OUT
 rm -rf $T; ls -la $OUT
