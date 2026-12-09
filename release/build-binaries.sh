@@ -4,15 +4,16 @@
 set -e
 OUT=${1:?output dir}; R=$(cd "$(dirname "$0")/.." && pwd); mkdir -p $OUT
 CC=${CC:-gcc}; T=$(mktemp -d)
+AS=${ALSA_STATIC:-/opt/alsa-static}   # static alsa-lib (Debian has no libasound.a)
 $CC -O2 -static -o $OUT/zm2-batd $R/system/zm2-batd.c
 $CC -O2 -static -o $OUT/zm2-slot $R/system/zm2-slot.c
 $CC -O2 -shared -fPIC -o $OUT/zm2-novol.so $R/system/zm2-novol.c
 $CC -O2 -shared -fPIC -o $OUT/zm2-alsa.so $R/system/zm2-alsa.c -ldl
 $CC -O2 -Wall -o $OUT/zm2-usbdac $R/system/zm2-usbdac.c -lasound
-$CC -O3 -mcpu=cortex-a53 -static -o $OUT/zm2-dsp $R/engine/zm2-dsp.c -lasound -lm -lpthread -ldl
+$CC -O3 -mcpu=cortex-a53 -static -I$AS/include -o $OUT/zm2-dsp $R/engine/zm2-dsp.c -L$AS/lib -lasound -lm -lpthread -ldl
 # UI: LVGL 9.2.2 next to the sources, linked statically
 cp -r $R/ui $T/ui; git clone -q --depth 1 -b v9.2.2 https://github.com/lvgl/lvgl.git $T/ui/lvgl
-make -s -C $T/ui -j$(nproc) CC=$CC SYS=/usr zm2-ui; cp $T/ui/zm2-ui $OUT/
+make -s -C $T/ui -j$(nproc) CC=$CC SYS=$AS zm2-ui; cp $T/ui/zm2-ui $OUT/
 # dsee-helper links against Android's bionic, which is not in the repository: use the committed binary
 # (dsee/build.sh rebuilds it when bionic's libc.so and libdl.so are copied into dsee/bionic)
 install -m755 $R/dsee/dsee-helper $OUT/dsee-helper
