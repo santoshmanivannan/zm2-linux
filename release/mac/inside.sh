@@ -9,7 +9,8 @@ echo "== binaries"; DSEE_HELPER=$REL/prebuilt/dsee-helper sh $REL/stage/repo/rel
 echo "== refresh"; ZM2_KVER=$KVER ZM2_MODULES=$REL/modules/$KVER sh $REL/stage/repo/release/build-refresh.sh
 echo "== pack"; sh $REL/stage/repo/release/build-stage3.sh
 echo "== boot images"
-K=$REL/kit; cp $REL/stage/repo/kernel618/cmdline-direct $REL/stage/repo/kernel618/make-direct-boot.py $K/
+K=$REL/kit; [ -e $K/dtbo-template.img ] || cp /host/release-v2.0/dtbo-618.img $K/dtbo-template.img   # table layout of Sony's dtbo, from our own v2.0 dtbo
+export ZM2_DTBO_TEMPLATE=$K/dtbo-template.img; cp $REL/stage/repo/kernel618/cmdline-direct $REL/stage/repo/kernel618/make-direct-boot.py $K/
 (cd $K && python3 make-direct-boot.py Image initramfs.cpio.lz4 imx8mp-icx1298-coldboot.dtb cmdline-direct $REL --release)
 rm -f $REL/vendor_boot-618.img
 echo "== compress"; rm -f $REL/zm2-linux-card.img.xz; xz -T0 -6 -k $REL/zm2-linux-card.img

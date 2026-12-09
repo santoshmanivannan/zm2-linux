@@ -32,7 +32,7 @@ subprocess.check_call([sys.executable, os.path.join(here, "mkbootimg_v3.py"), "-
                        "--cmdline", cmd, "-o", os.path.join(out, "boot-618.img")])
 
 # dtbo: same table header and entry fields (id, rev, custom), every blob = the 6.18 tree
-d = open(P + "dtbo_b", "rb").read()
+d = open(os.environ.get("ZM2_DTBO_TEMPLATE", P + "dtbo_b"), "rb").read()   # off the player: an earlier dtbo-618.img has the same layout
 mag, tot, hs, es, cnt, eo, pg, ver = struct.unpack(">8I", d[:32])
 assert mag == 0xd7b7ab1e, hex(mag)
 entries = [list(struct.unpack(">8I", d[eo + i * es:eo + i * es + 32])) for i in range(cnt)]
