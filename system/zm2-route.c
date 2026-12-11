@@ -7,7 +7,7 @@
  * /run/zm2/route-<source> ("dac" or "loop"), written by zm2ctl; it is checked on every block (one stat()).
  * No thread and no timer of its own: samples move to the real device inside the player's own write and poll calls.
  *   asound.conf: pcm.zm2-spotify { type zm2route source spotify }
- * Build: gcc -O2 -Wall -shared -fPIC -o libasound_module_pcm_zm2route.so zm2-route.c -lasound */
+ * Build: gcc -O2 -Wall -shared -fPIC -DPIC -o libasound_module_pcm_zm2route.so zm2-route.c -lasound */
 #include <alsa/asoundlib.h>
 #include <alsa/pcm_external.h>
 #include <errno.h>

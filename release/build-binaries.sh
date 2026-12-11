@@ -10,7 +10,7 @@ $CC -O2 -static -o $OUT/zm2-slot $R/system/zm2-slot.c
 $CC -O2 -shared -fPIC -o $OUT/zm2-novol.so $R/system/zm2-novol.c
 $CC -O2 -shared -fPIC -o $OUT/zm2-alsa.so $R/system/zm2-alsa.c -ldl
 $CC -O2 -Wall -o $OUT/zm2-usbdac $R/system/zm2-usbdac.c -lasound
-$CC -O2 -Wall -shared -fPIC -o $OUT/libasound_module_pcm_zm2route.so $R/system/zm2-route.c -lasound
+$CC -O2 -Wall -shared -fPIC -DPIC -o $OUT/libasound_module_pcm_zm2route.so $R/system/zm2-route.c -lasound
 $CC -O3 -mcpu=cortex-a53 -o $OUT/zm2-dsp $R/engine/zm2-dsp.c -lasound -lm -lpthread -ldl   # dynamic, like the player-built v2.0 one
 # UI: LVGL 9.2.2 next to the sources, linked statically
 cp -r $R/ui $T/ui; git clone -q --depth 1 -b v9.2.2 https://github.com/lvgl/lvgl.git $T/ui/lvgl
