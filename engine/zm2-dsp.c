@@ -37,6 +37,8 @@ static volatile sig_atomic_t reload = 1, quit;
 static volatile sig_atomic_t user_reload;
 static void on_hup(int s) { (void)s; reload = 1; user_reload = 1; }   /* settings changed */
 static void on_term(int s) { (void)s; quit = 1; }
+static volatile sig_atomic_t release_req;   /* SIGUSR1 from zm2ctl: a source is moving to the DAC directly */
+static void on_usr1(int s) { (void)s; release_req = 1; }
 
 /* ---------------- config ---------------- */
 typedef struct { char type[4]; double f, g, q; } eqband_t;
@@ -329,10 +331,15 @@ __attribute__((unused)) static void ring_fade_tail(double *ring, int RN, int rw,
 int main(void) {
     mlockall(MCL_CURRENT | MCL_FUTURE);
     { struct sched_param sp = { .sched_priority = 40 }; if (getenv("ZM2_NO_RT") == NULL) sched_setscheduler(0, SCHED_FIFO, &sp); }   /* real-time; dsee-helper inherits it */   /* never wait on the SD card for a page while audio is running */
-    signal(SIGPIPE, SIG_IGN); signal(SIGHUP, on_hup); signal(SIGTERM, on_term); signal(SIGINT, on_term); mkdir("/run/zm2", 0755);
+    signal(SIGPIPE, SIG_IGN); signal(SIGHUP, on_hup); signal(SIGUSR1, on_usr1); signal(SIGTERM, on_term); signal(SIGINT, on_term); mkdir("/run/zm2", 0755);
     events_open();
     while (!quit) {
         if (reload) { reload = 0; conf_load(); }
+        if (release_req) {   /* let go of the DAC and stay off it for 1.5 s, while the source moves over (zm2route) */
+            release_req = 0; status("idle", SND_PCM_FORMAT_UNKNOWN, 0, 0, 0);
+            for (int i = 0; i < 30 && !quit && !release_req; i++) { struct timespec ts = { 0, 50000000 }; nanosleep(&ts, NULL); }
+            continue;
+        }
         snd_pcm_format_t f; unsigned rate = 0, ch = 0;
         if (!src_params(&f, &rate, &ch)) { status("idle", SND_PCM_FORMAT_UNKNOWN, 0, 0, 0); events_wait(5000); continue; }
         static int dsee_failed; if (user_reload) { user_reload = 0; dsee_failed = 0; }   /* new settings: give the helper another chance */
@@ -405,6 +412,7 @@ int main(void) {
                     if (ext) { static int32_t z[2048]; for (long lead = 0; lead + OP <= target; lead += 1024) snd_pcm_writei(out, z, 1024); }   /* locked clocks never refill by themselves: restore the cushion */
                     continue; } done += w;
             }
+            if (release_req && !stopping) stopping = D / OP + 1;   /* a source moves to the DAC: soft stop and release */
             if (stopping) { if (--stopping == 0) break; continue; }
             if (reload) { prev_quiet = 1; stopping = D / OP + 1; continue; }   /* settings changed: soft stop, then reopen with the new chain */
             /* pace: keep the DAC buffer half full by nudging the loopback clock (+-0.2%) */

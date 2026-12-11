@@ -14,6 +14,7 @@ for f in $S/repo/system/bin/*; do install -m755 "$f" $L/; done
 install -m755 $S/relbin/zm2-ui $S/relbin/zm2-dsp $S/relbin/zm2-batd $S/relbin/zm2-slot $S/relbin/zm2-usbdac $L/
 install -m644 $S/relbin/zm2-novol.so $L/
 install -m644 $S/relbin/zm2-alsa.so $L/
+install -m644 $S/relbin/libasound_module_pcm_zm2route.so $RF/usr/lib/aarch64-linux-gnu/alsa-lib/   # zm2route: Spotify/AirPlay/UPnP switch path while playing
 mkdir -p $RF/opt/soloist/shim; install -m755 $S/relbin/libpulse.so.0 $RF/opt/soloist/shim/; ln -sf libpulse.so.0 $RF/opt/soloist/shim/libpulse.so   # Soloist audio shim (release/build-shim.sh)
 install -m755 $S/relbin/dsee-helper $RF/opt/zm2-android/bin/
 install -m755 $S/repo/tools/zm2-shot.py $RF/usr/local/bin/zm2-shot
