@@ -285,7 +285,8 @@ case "$1 $2" in
 
   "pure get") [ -f /run/zm2/pure ] && echo on || echo off ;;
   "pure on")
-    [ -d $PS ] && { echo ok; exit 0; }
+    mkdir -p /run/zm2; exec 9>/run/zm2/pure.lock; flock 9   # one on/off at a time (the player and the web page can both ask)
+    [ -d $PS ] && { echo on > /run/zm2/pure; echo ok; exit 0; }
     mkdir -p $PS /run/zm2; touch $DSPC $ROUTES
     for k in $PURE_KEYS; do v=$(sed -n "s/^$k=//p" $DSPC | tail -1); echo "${v:--}" > $PS/$k; done
     cp $ROUTES $PS/routes
@@ -300,7 +301,7 @@ case "$1 $2" in
         for u in $(svc_units $n); do [ "$u" = zm2-arbiter ] && continue; systemctl is-active -q $u && { systemctl stop $u >/dev/null 2>&1; echo $u >> $PS/paused; }; done; done
     fi
     echo on > /run/zm2/pure; sync; echo ok ;;
-  "pure off") pure_off; echo ok ;;
+  "pure off") mkdir -p /run/zm2; exec 9>/run/zm2/pure.lock; flock 9; pure_off; echo ok ;;
   "pure boot") pure_off ;;    # Pure Play never survives a restart
   "web on")
     [ -s /etc/zm2/web-pin ] || { umask 077; printf '%06d\n' $(( $(od -An -N4 -tu4 /dev/urandom) % 1000000 )) > /etc/zm2/web-pin; }

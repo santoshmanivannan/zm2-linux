@@ -1325,7 +1325,7 @@ static void ui_tick(lv_timer_t *tm) {
     char ps[64], pl[200]; lv_color_t pc; power_text(&t, ps, sizeof ps, pl, sizeof pl, &pc);
     lv_label_set_text_fmt(sb_right, "%s%s   %s", t.jack[0] && strcmp(t.jack, "none") ? t.jack : "", t.jack[0] && strcmp(t.jack, "none") ? " mm" : "", ps);
     pill_update(&t);
-    { int p = access("/run/zm2/pure", F_OK) == 0; if (p != pure_on) { pure_on = p; pure_style(); sound_pure_update(); job_post(JOB_DSP, CTL " dsp get"); last_services_seq = -1; } }
+    { int p = access("/var/lib/zm2/pure", F_OK) == 0   /* same test as "zm2ctl dsp get" */; if (p != pure_on) { pure_on = p; pure_style(); sound_pure_update(); job_post(JOB_DSP, CTL " dsp get"); last_services_seq = -1; } }
     const char *title = t.title[0] ? t.title : (t.source[0] ? t.source : "Nothing playing");
     if (strcmp(lv_label_get_text(pl_title), title)) { lv_label_set_text(pl_title, title); lv_label_set_text(mini_title, title); }
     if (strcmp(lv_label_get_text(pl_artist), t.artist)) lv_label_set_text(pl_artist, t.artist);
@@ -1369,7 +1369,7 @@ static uint32_t tick_cb(void) { return now_ms(); }
 int main(void) {
     bright = load_setting_int("brightness", 5); if (bright < 1) bright = 5;
     sleep_after = load_setting_int("screen_off", 60);
-    set_theme(load_setting_int("theme", 0)); pure_on = access("/run/zm2/pure", F_OK) == 0;
+    set_theme(load_setting_int("theme", 0)); pure_on = access("/var/lib/zm2/pure", F_OK) == 0   /* same test as "zm2ctl dsp get" */;
     char pm[32] = ""; read_file("/etc/zm2/power_mode", pm, sizeof pm); cur_power = !pm[0] || !strncmp(pm, "care", 4) ? 1 : !strncmp(pm, "directdc", 8) ? 2 : 0;
     glob_t g; if (!glob("/sys/module/*/parameters/zm2_volume_limit", 0, NULL, &g) && g.gl_pathc) snprintf(limit_path, sizeof limit_path, "%s", g.gl_pathv[0]); globfree(&g);
     snd_ctl_open(&ctl, "hw:0", 0);
