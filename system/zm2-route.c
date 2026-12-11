@@ -18,6 +18,7 @@
 #include <sys/eventfd.h>
 #include <sys/stat.h>
 #include <time.h>
+#include <stdint.h>
 #include <unistd.h>
 
 #define DEV_DAC "hw:CARD=imxaudiocxd3778,DEV=0"
@@ -33,6 +34,7 @@ typedef struct {
     snd_pcm_uframes_t sper;           /* its block size */
     unsigned char *ring; snd_pcm_uframes_t rsize, rhead, rfill; size_t fb;
     snd_pcm_uframes_t moved;          /* frames taken out of the ring so far (our hardware position) */
+    int moving; snd_pcm_uframes_t fade, fo_left, fi_left;   /* a move in progress: fade out, switch, fade in */
     int efd;
 } zr_t;
 
@@ -84,11 +86,27 @@ static void slave_close(zr_t *z, int keep) {   /* keep: let what is queued play 
     snd_pcm_close(z->s); z->s = NULL;
 }
 
+/* fades for a move: frames idx0 .. idx0+n-1 of a len-frame ramp, in place in the ring from position pos.
+ * up = fade in from silence, else fade out to silence. Only the 10 ms either side of a move are touched;
+ * everything else passes through unchanged. */
+static void ramp(zr_t *z, snd_pcm_uframes_t pos, snd_pcm_uframes_t n, snd_pcm_uframes_t idx0, snd_pcm_uframes_t len, int up) {
+    unsigned ch = z->io.channels;
+    for (snd_pcm_uframes_t i = 0; i < n; i++) {
+        snd_pcm_uframes_t k = idx0 + i;
+        long long g = up ? (long long)(k + 1) * 65536 / len : (long long)(len - k - 1) * 65536 / len;   /* 16.16 */
+        unsigned char *f = z->ring + ((pos + i) % z->rsize) * z->fb;
+        for (unsigned c = 0; c < ch; c++) {
+            if (z->io.format == SND_PCM_FORMAT_S16_LE) { int16_t *v = (int16_t *)f + c; *v = (int16_t)(*v * g / 65536); }
+            else if (z->io.format == SND_PCM_FORMAT_S24_LE) { int32_t *v = (int32_t *)f + c; int32_t x = (int32_t)((uint32_t)*v << 8) >> 8; *v = (int32_t)(x * g / 65536) & 0xffffff; }
+            else { int32_t *v = (int32_t *)f + c; *v = (int32_t)((long long)*v * g / 65536); }
+        }
+    }
+}
+
 /* move what is in the ring to the real device, as far as it has room; switch devices when the route changed */
 static int push(zr_t *z) {
-    if (route_read(z) != z->target && z->s && z->io.state == SND_PCM_STATE_RUNNING) {
-        slave_close(z, z->target == T_DAC);   /* DAC -> engine: play out what is queued; engine -> DAC: the engine is stopping */
-        int err = slave_open(z, z->want); if (err < 0) return err;
+    if (!z->moving && z->s && z->io.state == SND_PCM_STATE_RUNNING && route_read(z) != z->target) {
+        z->moving = 1; z->fade = z->io.rate / 100; z->fo_left = z->fade;   /* fade out the next 10 ms on the old path */
     }
     if (!z->s) return -EBADFD;
     while (z->rfill) {
@@ -96,11 +114,24 @@ static int push(zr_t *z) {
         if (av < 0) { if (av == -EPIPE || av == -ESTRPIPE) { snd_pcm_prepare(z->s); continue; } return av; }
         snd_pcm_uframes_t n = z->rfill; if (n > (snd_pcm_uframes_t)av) n = av;
         if (n > z->rsize - z->rhead) n = z->rsize - z->rhead;
+        if (z->moving && n > z->fo_left) n = z->fo_left;
         if (!n) break;
+        if (z->moving) ramp(z, z->rhead, n, z->fade - z->fo_left, z->fade, 0);
+        else if (z->fi_left) { snd_pcm_uframes_t k = n < z->fi_left ? n : z->fi_left; ramp(z, z->rhead, k, z->fade - z->fi_left, z->fade, 1); }
         snd_pcm_sframes_t w = snd_pcm_writei(z->s, z->ring + z->rhead * z->fb, n);
         if (w == -EAGAIN || w == 0) break;
         if (w < 0) { if (w == -EPIPE || w == -ESTRPIPE) { snd_pcm_prepare(z->s); continue; } return w; }
         z->rhead = (z->rhead + w) % z->rsize; z->rfill -= w; z->moved += w;
+        if (z->moving) {
+            z->fo_left -= w;
+            if (!z->fo_left) {   /* faded out: move. DAC -> engine: play out what is queued; engine -> DAC: it fades itself */
+                if (snd_pcm_state(z->s) == SND_PCM_STATE_PREPARED) snd_pcm_start(z->s);
+                slave_close(z, z->target == T_DAC);
+                int err = slave_open(z, z->want); z->moving = 0;
+                if (err < 0) return err;
+                z->fi_left = z->fade;   /* and fade in the next 10 ms on the new path */
+            }
+        } else if (z->fi_left) z->fi_left -= (snd_pcm_uframes_t)w < z->fi_left ? (snd_pcm_uframes_t)w : z->fi_left;
     }
     if (z->io.state == SND_PCM_STATE_RUNNING || z->io.state == SND_PCM_STATE_DRAINING) {
         snd_pcm_sframes_t d = 0;
@@ -134,7 +165,7 @@ static int zr_start(snd_pcm_ioplug_t *io) { zr_t *z = io->private_data; push(z);
 static int zr_stop(snd_pcm_ioplug_t *io) { zr_t *z = io->private_data; if (z->s) snd_pcm_drop(z->s); z->rfill = 0; return 0; }
 static int zr_prepare(snd_pcm_ioplug_t *io) {
     zr_t *z = io->private_data;
-    z->rhead = z->rfill = 0; z->moved = 0;
+    z->rhead = z->rfill = 0; z->moved = 0; z->moving = 0; z->fi_left = 0;
     if (z->s && route_read(z) != z->target) slave_close(z, 0);   /* idle: take the current route without waiting */
     if (!z->s) return slave_open(z, route_read(z));
     snd_pcm_drop(z->s); return snd_pcm_prepare(z->s);
