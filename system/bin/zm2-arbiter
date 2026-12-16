@@ -27,16 +27,19 @@ trap 'kill 0' EXIT
 playing=0; sv=""; hv=""; pending=0
 while true; do
   if [ $pending = 1 ]; then
-    if ! read -r -t 3 k t s v <&3; then [ -e $R ] || touch $R; pending=0; continue; fi
+    if ! read -r -t 3 k t s v <&3; then [ -e $R ] || { touch $R; logger -t zm2-arbiter "Spotify idle 3 s: card released"; }; pending=0; continue; fi
   else
     read -r k t s v <&3 || { sleep 1; continue; }
   fi
   case "$k" in
   S)
-    if [ "$t" = playback_state ] || [ "$t" = gone ]; then
+    # "gone": the trace stream to Soloist dropped (it reconnects in 5 s). That says nothing about playback, so it
+    # must not count as "stopped": doing so released the card 3 s later in the middle of a song.
+    [ "$t" = gone ] && { logger -t zm2-arbiter "trace stream reconnecting"; continue; }
+    if [ "$t" = playback_state ]; then
       if [ "$s" = playing ] || [ "$s" = buffering ]; then   # newer Soloist builds report "buffering" until audio flows
         [ -e $R ] && [ -e /run/zm2/dac-standby ] && /usr/local/lib/zm2/zm2ctl dac wake   # wake the DAC before Spotify opens it
-        rm -f $R; pending=0
+        [ -e $R ] && logger -t zm2-arbiter "Spotify $s: card taken back"; rm -f $R; pending=0
         if [ $playing = 0 ]; then h=$(hwget); [ -n "$h" ] && { ctl volume "$h" >/dev/null 2>&1; sv=$h; hv=$h; }; fi
         playing=1
       else
