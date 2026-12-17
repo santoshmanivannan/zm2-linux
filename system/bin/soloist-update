@@ -1,10 +1,19 @@
 #!/bin/sh
-# Fetch the newest official Soloist build and restart if it changed (builds expire after 90 days)
+# Fetch the newest official Soloist build (builds expire after 90 days; Spotify ships new ones almost daily).
+# The new build is installed at once but Soloist is only restarted while Spotify is not playing: a restart
+# drops the Connect session, which cut music off mid-song 10 minutes after every boot.
 set -e
 T=$(mktemp -d); cd $T
 curl -sSfL -o s.tgz https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
 tar xzf s.tgz
 NEW=$(/opt/soloist/glibc/ld-linux-aarch64.so.1 --library-path /opt/soloist/glibc ./soloist --version | head -1)
 OLD=$(/opt/soloist/glibc/ld-linux-aarch64.so.1 --library-path /opt/soloist/glibc /opt/soloist/soloist --version | head -1)
-if [ "$NEW" != "$OLD" ]; then install -m 755 soloist /opt/soloist/soloist; systemctl try-restart soloist; echo "updated: $OLD -> $NEW"; else echo "current: $OLD"; fi
-rm -rf $T
+if [ "$NEW" = "$OLD" ]; then echo "current: $OLD"; rm -rf $T; exit 0; fi
+install -m 755 soloist /opt/soloist/soloist; rm -rf $T; echo "installed: $OLD -> $NEW"
+playing() {   # Soloist has an audio device open (the shim closes it once Spotify is idle)
+  p=$(systemctl show -p MainPID --value soloist); [ -n "$p" ] && [ "$p" != 0 ] || return 1
+  for q in $p $(pgrep -P $p); do ls -l /proc/$q/fd 2>/dev/null | grep -q '/dev/snd/pcm' && return 0; done; return 1
+}
+i=0
+while playing; do i=$((i + 1)); [ $i -gt 1440 ] && { echo "still playing after 12 h: new build starts with the next Soloist start"; exit 0; }; sleep 30; done
+systemctl try-restart soloist; echo "restarted while idle"

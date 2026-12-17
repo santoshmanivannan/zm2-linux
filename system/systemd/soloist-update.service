@@ -3,4 +3,5 @@ Description=Update Spotify Soloist
 After=network-online.target
 [Service]
 Type=oneshot
+TimeoutStartSec=13h
 ExecStart=/usr/local/lib/zm2/soloist-update
