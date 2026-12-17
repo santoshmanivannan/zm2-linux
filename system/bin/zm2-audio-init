@@ -63,6 +63,10 @@ pin(){ local mhz=1200 gov=""; IFS= read -r gov < $CPUF/scaling_governor 2>/dev/n
   if [ "$1" = 1 ] && [ "$mhz" != 0 ]; then [ $pinned = 1 ] || { echo ${mhz}000 > $CPUF/scaling_max_freq 2>/dev/null; pinned=1; }
   elif [ $pinned = 1 ] && [ -n "$cpu_max" ]; then echo $cpu_max > $CPUF/scaling_max_freq 2>/dev/null; pinned=0; fi; }
 rm -f /run/zm2/audio-tick; mkfifo /run/zm2/audio-tick; exec 9<>/run/zm2/audio-tick
+# The 4.4 mm balanced jack does not show up in extcon; the DAC driver only logs it. Follow those lines so a
+# plug or unplug switches the amp at once (it used to wait for the 30 s safety check: the 3.5 mm jack then
+# played in balanced mode, one side or nothing, for up to half a minute).
+( dmesg -W 2>/dev/null | grep --line-buffered -E 'CXD3778GF: (btl detect|no btl)' | while read -r _; do echo J >&9; done ) &
 jprev=""; n=0
 while true; do
   jackstate
@@ -87,5 +91,6 @@ while true; do
     $A name='master volume' $SAFE; echo "zm2-audio: new source $O, volume $SAFE" > /dev/kmsg
     src=$O; save
   fi
-  [ $tick = 1 ] && read -r -t 0.1 -u 9 _ || read -r -t 1 -u 9 _    # wait without starting a program
+  ev=""; [ $tick = 1 ] && read -r -t 0.1 -u 9 ev || read -r -t 1 -u 9 ev    # wait without starting a program
+  [ "$ev" = J ] && { jprev="jack event"; sleep 0.3; }   # balanced jack changed: check now (after the driver settles)
 done
