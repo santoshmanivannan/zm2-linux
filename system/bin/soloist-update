@@ -3,6 +3,9 @@
 # The new build is installed at once but Soloist is only restarted while Spotify is not playing: a restart
 # drops the Connect session, which cut music off mid-song 10 minutes after every boot.
 set -e
+# /etc/zm2/soloist-hold: keep the installed build (a new build broke something). Builds expire after 90 days,
+# so remove the file once Spotify has fixed it.
+[ -e /etc/zm2/soloist-hold ] && { echo "held: $(cat /etc/zm2/soloist-hold 2>/dev/null)"; exit 0; }
 T=$(mktemp -d); cd $T
 curl -sSfL -o s.tgz https://soloist-builds.spotifycdn.com/soloist_release_arm64.tar.gz
 tar xzf s.tgz
