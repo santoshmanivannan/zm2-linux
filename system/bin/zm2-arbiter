@@ -13,10 +13,15 @@ exec 3<>$F
 trap 'kill 0' EXIT
 
 # Spotify events (official "ctl trace" stream), reduced to short lines
-( while true; do
+# When the stream keeps dropping (Soloist down or restarting), retry every 5 s for the first minute, then every
+# 10 s: fewer wake-ups, and Spotify still gets the card back within 10 s of Soloist returning.
+( n=0; while true; do
+    t0=$(date +%s)
     ctl trace 2>/dev/null | grep --line-buffered -o '{.*' |
       jq --unbuffered -r 'select(.type=="playback_state" or .type=="volume_changed") | "S \(.type) \(.status // "-") \(.volume // "-")"' 2>/dev/null
-    echo "S gone - -"; sleep 5
+    [ $(( $(date +%s) - t0 )) -ge 30 ] && n=0   # it ran a while: a fresh drop, not a string of failures
+    n=$((n + 1)); echo "S gone $n -"
+    [ $n -le 12 ] && sleep 5 || sleep 10
   done ) >&3 &
 # Hardware volume changes (buttons, UI)
 ( while true; do
@@ -35,7 +40,12 @@ while true; do
   S)
     # "gone": the trace stream to Soloist dropped (it reconnects in 5 s). That says nothing about playback, so it
     # must not count as "stopped": doing so released the card 3 s later in the middle of a song.
-    [ "$t" = gone ] && { logger -t zm2-arbiter "trace stream reconnecting"; continue; }
+    # Log the first drop and then once every ~10 minutes while it stays down, not every 5 s.
+    if [ "$t" = gone ]; then
+      { [ "$s" = 1 ] || [ $(( s % 60 )) = 0 ]; } && logger -t zm2-arbiter "trace stream reconnecting (attempt $s)"
+      down=1; continue
+    fi
+    [ "${down:-0}" = 1 ] && { logger -t zm2-arbiter "trace stream back"; down=0; }
     if [ "$t" = playback_state ]; then
       if [ "$s" = playing ] || [ "$s" = buffering ]; then   # newer Soloist builds report "buffering" until audio flows
         [ -e $R ] && [ -e /run/zm2/dac-standby ] && /usr/local/lib/zm2/zm2ctl dac wake   # wake the DAC before Spotify opens it
